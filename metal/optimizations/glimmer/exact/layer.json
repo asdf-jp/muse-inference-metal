@@ -1,0 +1,102 @@
+{
+  "native": {
+    "files": {
+      "backends/mlx/runtime/MLXBackend.cpp": {
+        "after": "d301464e54214de82e73162564d7c27cd8486b1c8b5afb2899c0828a2fac20c8",
+        "before": "232989dc45549a6b7e2dc521f3ff4c1570df6cf6490d568a16f6af600f6348df"
+      },
+      "backends/mlx/runtime/MLXBatchedCache.h": {
+        "after": "fcd17213d68adb2c95c76f920ab202fa7f2c3dec5a8dea8b26de919ccc18fa66",
+        "before": "4eec0c3d518147b610fe034e08b3d405f74e3fcfc8f51ceda5aa9cfd5e9ea97c"
+      },
+      "backends/mlx/runtime/MLXInterpreter.h": {
+        "after": "20f708f8c012e8545a9ab87b28daeb762f89ddf33380320bf41d38c4dc30e0f3",
+        "before": "d121ab915ee34b5a8c98d318a834edd863880505809588ce2c92c2c25c63dc32"
+      },
+      "backends/mlx/runtime/MLXSequenceCache.h": {
+        "after": "c25cdfece9505f38c352e2fd18bcf8bb90cfca8b9e88f23c979ba6946953af44",
+        "before": "30fde933e7a3e5f3948e778e87061e528d8942f9548ac4a2cdb517d165ef9b11"
+      },
+      "backends/mlx/runtime/ox_attn.h": {
+        "after": "193bf7be9dfeda5a79a0eac29aa863fe927f762dcdcd1de3232e04ebcf2f880e",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_attn.h"
+      },
+      "backends/mlx/runtime/ox_cohort.h": {
+        "after": "e098ec22e90e4892e0df0eb4a1a188bcdeb6673be00b87d315dd93c965e15eea",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_cohort.h"
+      },
+      "backends/mlx/runtime/ox_device.h": {
+        "after": "a01315e3cffb055bdd3915f8ec5bfa0bcfb59dd235e2b3dd66663d4aaf6d96e2",
+        "before": null,
+        "copy": "optimizations/glimmer/common/ox_device.h"
+      },
+      "backends/mlx/runtime/ox_fill.h": {
+        "after": "1d84695bc6406e9de4732670df03a5e035e5907b84384f4a6b3c878a1927fd62",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_fill.h"
+      },
+      "backends/mlx/runtime/ox_frame.h": {
+        "after": "4b0c67e3fa2f11145a55dfcf0a795d96960be716c0cea9d2012767ededdbd60b",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_frame.h"
+      },
+      "backends/mlx/runtime/ox_fuse.inc": {
+        "after": "8c350ca31db0f1fa2f3811cddc69323c3efc7201389742c7d60b067dcc9fc576",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_fuse.inc"
+      },
+      "backends/mlx/runtime/ox_many.inc": {
+        "after": "519640a8ba45a5f28e6edc964dd746ef170bab73cd439bf4ee772ef0ca9c7508",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_many.inc"
+      },
+      "backends/mlx/runtime/ox_seven.inc": {
+        "after": "31a3a6f28f7e66c85f59c4db462dab5607a0f69f74f1f43393fc5030f62ef115",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_seven.inc"
+      },
+      "backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp": {
+        "after": "164abd4dbb31f0be9976d85bd0cf6785e62ddb8d50a9b1502eadf7035a56ef2d",
+        "before": "2de8cf4f8c434405fc905792c0e98ba505775e4c90231e059bc0d7f1a50bdcc9"
+      },
+      "examples/models/muse-glimmer/runtime/mlx_executor.cpp": {
+        "after": "f6d475ddc02b9dbd9bd62d41b5eeb83bb8324b3c117d9d6db5bf5960874e1513",
+        "before": "7377d9255727841339f82850a11b19910eb67bbaa82ec01859b6d4a1f0c5240b"
+      },
+      "examples/models/muse-glimmer/runtime/ox_edits.h": {
+        "after": "9743e766f8be4df546a7db038fd3a2aa05073ec34c2b9b5b149ef64762ad2404",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_edits.h"
+      },
+      "examples/models/muse-glimmer/runtime/prompt_preparation.cpp": {
+        "after": "e3960019fa82f0e2e3c11e459cdc01390f750f7204a34cce64a24ea3f6f1cd87",
+        "before": "2334a666964742701aba962dc813823a67f3eba7aa5c56ca42f276b7d80dee49"
+      },
+      "examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp": {
+        "after": "de6217c12568fbc13ec46d4c254afd1b66f0bd42a7eb6bd4b12efb250f3f749a",
+        "before": "9d92084d72b31be95d8c46f9bb6e8af40568b99159d98bd455dcedfc4dfd262a"
+      },
+      "extension/llm/batching/ox_scheduler.h": {
+        "after": "ceb85ddfc675e335e5406460c1dfda18c178036094841fee46d4d650ec692c7c",
+        "before": null,
+        "copy": "optimizations/glimmer/exact/files/ox_scheduler.h"
+      },
+      "extension/llm/serving/serving_runtime.cpp": {
+        "after": "bf4cbd0dc7a80f904e5fcd484a43a22dc18bf3407b6dd6e7062f09fe5ca2644f",
+        "before": "2e7c4d1923a464a8d7703b984eb35ab82f8b982892015eaa942a003f93f8443d"
+      }
+    },
+    "patch": "88f8863db42e4ee3e6c19a6c205889f845d18647b29061df1c52f085fccfc2dc"
+  },
+  "python": {
+    "files": {
+      "_vendor/glimmer/serve.py": {
+        "after": "ad5b53ac8d171e72f4f1383cdde26cc1e175cae9100c7b4ce07413d6ac9705ee",
+        "before": "4085f61f1f9b2d6b85b25d837c66f0a96c6f5d068c0c264aa7808955d4d90287"
+      }
+    },
+    "patch": "1ebd160ebf90db86e815d1ff588541501dd454b7774785bb1ce91ac2fa1a8c3f"
+  }
+}

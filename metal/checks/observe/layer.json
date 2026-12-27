@@ -1,0 +1,75 @@
+{
+  "native": {
+    "files": {
+      "backends/mlx/runtime/MLXBackend.cpp": {
+        "after": "4e24f8240e71fe4274b2839d6b3bbdcf3790315cc0f1d03be721f52547201b5e",
+        "before": "d301464e54214de82e73162564d7c27cd8486b1c8b5afb2899c0828a2fac20c8"
+      },
+      "backends/mlx/runtime/MLXBatchedCache.h": {
+        "after": "5e0f525bcd43057a8373d286769f096c1e6f09a6ee644e93965abd2b5de9d49b",
+        "before": "fcd17213d68adb2c95c76f920ab202fa7f2c3dec5a8dea8b26de919ccc18fa66"
+      },
+      "backends/mlx/runtime/MLXInterpreter.h": {
+        "after": "4929791f4bd1549ca15237ac880be485f56c678b1de4c69f5a5db3bd66609d47",
+        "before": "20f708f8c012e8545a9ab87b28daeb762f89ddf33380320bf41d38c4dc30e0f3"
+      },
+      "backends/mlx/runtime/MLXSequenceCache.h": {
+        "after": "2733ba9a05cd2b52d2a8676420c598c6b2f38f485c8dc4695757c994cf165de8",
+        "before": "c25cdfece9505f38c352e2fd18bcf8bb90cfca8b9e88f23c979ba6946953af44"
+      },
+      "backends/mlx/runtime/ox_attn.h": {
+        "after": "a61268ef653eefa191bb131c965f25740839f0625a7c98e3679f612d0e9fdf2c",
+        "before": "193bf7be9dfeda5a79a0eac29aa863fe927f762dcdcd1de3232e04ebcf2f880e"
+      },
+      "backends/mlx/runtime/ox_fuse.inc": {
+        "after": "f38f17adcf41a50a7d67e6bb343e63940c040155a25e1afd58b9c7d883fa6d4b",
+        "before": "8c350ca31db0f1fa2f3811cddc69323c3efc7201389742c7d60b067dcc9fc576"
+      },
+      "backends/mlx/runtime/ox_many.inc": {
+        "after": "7a2d99e5ce57b5c03ed61b49eed328fcb33eb4a1bfec4bfc088df20b709da5cc",
+        "before": "519640a8ba45a5f28e6edc964dd746ef170bab73cd439bf4ee772ef0ca9c7508"
+      },
+      "backends/mlx/runtime/ox_probe.h": {
+        "after": "0e30ce14eb0adee832aec099f07177c804cf4aa6e244a45075175baef9c27724",
+        "before": null,
+        "copy": "checks/shared/ox_probe.h"
+      },
+      "backends/mlx/runtime/ox_probe.inc": {
+        "after": "5f1762c71b0f2c6462c89872ec17e4805ba8f3359c45671810c42e12daed4fce",
+        "before": null,
+        "copy": "checks/shared/ox_probe.inc"
+      },
+      "backends/mlx/runtime/ox_seven.inc": {
+        "after": "fa4d7699aac1682518e24859d789428541706e12d8a2405442d7389981060717",
+        "before": "31a3a6f28f7e66c85f59c4db462dab5607a0f69f74f1f43393fc5030f62ef115"
+      },
+      "examples/models/muse-glimmer/runtime/mlx_executor.cpp": {
+        "after": "3c3a85fa7844f1f7f2faaa55ea11ed7b4c54ae006685b243d6a124084dd7c0e9",
+        "before": "f6d475ddc02b9dbd9bd62d41b5eeb83bb8324b3c117d9d6db5bf5960874e1513"
+      },
+      "examples/models/muse-glimmer/runtime/ox_observe.h": {
+        "after": "b89a6d557ced54e6b67dbcc41daf7eedb7fdcfaaa1efa494cb1356bfb23f12ca",
+        "before": null,
+        "copy": "checks/shared/ox_observe.h"
+      },
+      "examples/models/muse-glimmer/runtime/prompt_preparation.cpp": {
+        "after": "c5b06bf93c972e31a7d3f63f9be9eb4374bcae6de5be81f354607006d4e442c2",
+        "before": "e3960019fa82f0e2e3c11e459cdc01390f750f7204a34cce64a24ea3f6f1cd87"
+      },
+      "extension/llm/serving/serving_runtime.cpp": {
+        "after": "05253775addd005222881447a308bb1417667541f46bff582c1a9e5084f3a836",
+        "before": "bf4cbd0dc7a80f904e5fcd484a43a22dc18bf3407b6dd6e7062f09fe5ca2644f"
+      }
+    },
+    "patch": "5611e650cb1f6c6effcd282e12d8a1495a39c3c440ca9ba59243178695fe55a5"
+  },
+  "python": {
+    "files": {
+      "_vendor/glimmer/serve.py": {
+        "after": "c3b09262016e79bb129543de703daa476eb37556dd7c8f10fc8517dd703bf730",
+        "before": "ad5b53ac8d171e72f4f1383cdde26cc1e175cae9100c7b4ce07413d6ac9705ee"
+      }
+    },
+    "patch": "ae6c318e02bdd8355078e7773e23e9fe49bfe02e3f7ecfa3631e6de059b2ff92"
+  }
+}

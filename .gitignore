@@ -17,3 +17,4 @@ target/
 *.gguf
 python/src/muse_inference/_vendor/
 python/src/muse_inference/_native/
+/muse-inference-metal-source*.tar.gz

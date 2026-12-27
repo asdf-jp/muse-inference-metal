@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="524" viewBox="0 0 1000 524" role="img" aria-labelledby="title desc">
+<title id="title">Single-request throughput</title><desc id="desc">Median prefill and decode in tokens per second, respectively. 8K Meta rc6 2,253 and 51.7. 8K Exact 3,171 and 75.8. 8K Turbo 3,429 and 118.4. 64K Meta rc6 1,950 and 42.8. 64K Exact 2,812 and 84.2. 64K Turbo 3,085 and 96.2. 512K Meta rc6 890 and 27.6. 512K Exact 1,286 and 41.8. 512K Turbo 1,803 and 61.7.</desc>
+<rect width="1000" height="524" rx="18" fill="#0c1a2c"/>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#f5f9ff">
+<text x="36" y="47" font-size="33" font-weight="700" fill="#ffffff" text-anchor="start">Single-request throughput</text>
+<text x="962" y="45" font-size="20" font-weight="400" fill="#b6c8dc" text-anchor="end">Cold cache   ·   256 output tokens   ·   low</text>
+<text x="36" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Input</text>
+<text x="142" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Runtime</text>
+<text x="302" y="99" font-size="24" font-weight="700" fill="#ffffff" text-anchor="start">Prefill</text>
+<text x="609" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<path d="M36 117H964" stroke="#324961"/>
+<text x="36" y="182" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">8K</text>
+<text x="142" y="151" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">Meta rc6</text>
+<rect x="302" y="136" width="144.59" height="16" rx="4" fill="#a3b6cd"/>
+<text x="609" y="151" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">2,253</text>
+<text x="142" y="182" font-size="21" font-weight="600" fill="#73b8ff" text-anchor="start">Exact</text>
+<rect x="302" y="167" width="203.47" height="16" rx="4" fill="#73b8ff"/>
+<text x="609" y="182" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">3,171</text>
+<text x="142" y="213" font-size="21" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<rect x="302" y="198" width="220.00" height="16" rx="4" fill="#50e3bb"/>
+<text x="609" y="213" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">3,429</text>
+<path d="M36 234H964" stroke="#324961"/>
+<text x="36" y="299" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">64K</text>
+<text x="142" y="268" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">Meta rc6</text>
+<rect x="302" y="253" width="125.12" height="16" rx="4" fill="#a3b6cd"/>
+<text x="609" y="268" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,950</text>
+<text x="142" y="299" font-size="21" font-weight="600" fill="#73b8ff" text-anchor="start">Exact</text>
+<rect x="302" y="284" width="180.43" height="16" rx="4" fill="#73b8ff"/>
+<text x="609" y="299" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">2,812</text>
+<text x="142" y="330" font-size="21" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<rect x="302" y="315" width="197.93" height="16" rx="4" fill="#50e3bb"/>
+<text x="609" y="330" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">3,085</text>
+<path d="M36 351H964" stroke="#324961"/>
+<text x="36" y="416" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">512K</text>
+<text x="142" y="385" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">Meta rc6</text>
+<rect x="302" y="370" width="57.13" height="16" rx="4" fill="#a3b6cd"/>
+<text x="609" y="385" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">890</text>
+<text x="142" y="416" font-size="21" font-weight="600" fill="#73b8ff" text-anchor="start">Exact</text>
+<rect x="302" y="401" width="82.51" height="16" rx="4" fill="#73b8ff"/>
+<text x="609" y="416" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">1,286</text>
+<text x="142" y="447" font-size="21" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<rect x="302" y="432" width="115.69" height="16" rx="4" fill="#50e3bb"/>
+<text x="609" y="447" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">1,803</text>
+<text x="654" y="99" font-size="24" font-weight="700" fill="#ffffff" text-anchor="start">Decode</text>
+<text x="961" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<rect x="654" y="136" width="96.03" height="16" rx="4" fill="#a3b6cd"/>
+<text x="961" y="151" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">51.7</text>
+<rect x="654" y="167" width="140.73" height="16" rx="4" fill="#73b8ff"/>
+<text x="961" y="182" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">75.8</text>
+<rect x="654" y="198" width="220.00" height="16" rx="4" fill="#50e3bb"/>
+<text x="961" y="213" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">118.4</text>
+<rect x="654" y="253" width="79.54" height="16" rx="4" fill="#a3b6cd"/>
+<text x="961" y="268" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">42.8</text>
+<rect x="654" y="284" width="156.46" height="16" rx="4" fill="#73b8ff"/>
+<text x="961" y="299" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">84.2</text>
+<rect x="654" y="315" width="178.66" height="16" rx="4" fill="#50e3bb"/>
+<text x="961" y="330" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">96.2</text>
+<rect x="654" y="370" width="51.22" height="16" rx="4" fill="#a3b6cd"/>
+<text x="961" y="385" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">27.6</text>
+<rect x="654" y="401" width="77.65" height="16" rx="4" fill="#73b8ff"/>
+<text x="961" y="416" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">41.8</text>
+<rect x="654" y="432" width="114.53" height="16" rx="4" fill="#50e3bb"/>
+<text x="961" y="447" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">61.7</text>
+<path d="M36 468H964" stroke="#324961"/>
+<text x="36" y="504" font-size="18" font-weight="400" fill="#b6c8dc" text-anchor="start">M5 Ultra   ·   80 GPU cores   ·   One active request, eight slots</text>
+<text x="962" y="504" font-size="18" font-weight="400" fill="#b6c8dc" text-anchor="end">Median of 5 runs per input</text>
+</g>
+</svg>

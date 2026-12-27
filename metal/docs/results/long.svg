@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 462" width="1140" height="462" role="img" aria-labelledby="title desc">
+<title id="title">512K per reader, after prefill</title>
+<desc id="desc">Shared document versus replay of eight different documents. Each reader generates 256 tokens. The replay of private documents is a single control per runtime. The footprint includes memory retained by the same worker. Shared official. Mean first notification · seconds ↓ 8.36, range 8.27 to 8.99. Shared official. Sampled process footprint · GiB ↓ 135.3, range 135.2 to 136.1. Shared exact. Mean first notification · seconds ↓ 1.82, range 1.82 to 1.83. Shared exact. Sampled process footprint · GiB ↓ 11.7, range 11.6 to 11.8. Shared turbo. Mean first notification · seconds ↓ 0.599, range 0.591 to 1.48. Shared turbo. Sampled process footprint · GiB ↓ 18.5, range 18.5 to 18.6. Own official. Mean first notification · seconds ↓ 4.86, range 4.86 to 4.86. Own official. Sampled process footprint · GiB ↓ 124.3, range 124.3 to 124.3. Own exact. Mean first notification · seconds ↓ 4.23, range 4.23 to 4.23. Own exact. Sampled process footprint · GiB ↓ 59.1, range 59.1 to 59.1. Own turbo. Mean first notification · seconds ↓ 0.982, range 0.982 to 0.982. Own turbo. Sampled process footprint · GiB ↓ 69.5, range 69.5 to 69.5.</desc>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect width="1140" height="462" rx="12" fill="#f7f9fc"/>
+<text x="25" y="40" fill="#10243b" font-size="25" font-weight="730" text-anchor="start">512K per reader, after prefill</text>
+<text x="25" y="67" fill="#486075" font-size="16" font-weight="450" text-anchor="start">Shared document versus replay of eight different documents. Each reader generates 256 tokens.</text>
+<text x="25" y="104" fill="#486075" font-size="14" font-weight="650" text-anchor="start">Workload</text>
+<text x="125" y="104" fill="#486075" font-size="14" font-weight="650" text-anchor="start">Runtime</text>
+<text x="222" y="104" fill="#486075" font-size="14" font-weight="650" text-anchor="end">n</text>
+<text x="252" y="104" fill="#10243b" font-size="16" font-weight="670" text-anchor="start">Mean first notification · seconds ↓</text>
+<path d="M252.00,137.00 L252.00,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="252" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">0</text>
+<path d="M422.50,137.00 L422.50,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="422.5" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">5</text>
+<path d="M593.00,137.00 L593.00,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="593" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">10</text>
+<text x="697" y="104" fill="#10243b" font-size="16" font-weight="670" text-anchor="start">Sampled process footprint · GiB ↓</text>
+<path d="M697.00,137.00 L697.00,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="697" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">0</text>
+<path d="M867.50,137.00 L867.50,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="867.5" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">75</text>
+<path d="M1038.00,137.00 L1038.00,388.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="1038" y="127" fill="#486075" font-size="13" font-weight="450" text-anchor="middle">150</text>
+<text x="25" y="163" fill="#10243b" font-size="15" font-weight="650" text-anchor="start">Shared</text>
+<text x="125" y="163" fill="#455a79" font-size="15" font-weight="660" text-anchor="start">Meta rc6</text>
+<text x="222" y="163" fill="#486075" font-size="14" font-weight="450" text-anchor="end">5</text>
+<path d="M252.00,158.00 L593.00,158.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M534.12,158.00 L558.57,158.00" stroke="#455a79" stroke-width="3" stroke-linecap="round"/>
+<path d="M534.12,153.00 L534.12,163.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M558.57,153.00 L558.57,163.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="536.91" cy="158" r="6" fill="#455a79" stroke="white" stroke-width="1.5"/>
+<text x="667" y="163" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">8.36</text>
+<path d="M697.00,158.00 L1038.00,158.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M1004.43,158.00 L1006.51,158.00" stroke="#455a79" stroke-width="3" stroke-linecap="round"/>
+<path d="M1004.43,153.00 L1004.43,163.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M1006.51,153.00 L1006.51,163.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="1004.57" cy="158" r="6" fill="#455a79" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="163" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">135.3</text>
+<text x="125" y="198" fill="#146bd1" font-size="15" font-weight="660" text-anchor="start">Exact</text>
+<text x="222" y="198" fill="#486075" font-size="14" font-weight="450" text-anchor="end">5</text>
+<path d="M252.00,193.00 L593.00,193.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M314.04,193.00 L314.43,193.00" stroke="#146bd1" stroke-width="3" stroke-linecap="round"/>
+<path d="M314.04,188.00 L314.04,198.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M314.43,188.00 L314.43,198.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="314.12" cy="193" r="6" fill="#146bd1" stroke="white" stroke-width="1.5"/>
+<text x="667" y="198" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">1.82</text>
+<path d="M697.00,193.00 L1038.00,193.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M723.48,193.00 L723.81,193.00" stroke="#146bd1" stroke-width="3" stroke-linecap="round"/>
+<path d="M723.48,188.00 L723.48,198.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M723.81,188.00 L723.81,198.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="723.67" cy="193" r="6" fill="#146bd1" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="198" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">11.7</text>
+<text x="125" y="233" fill="#00835f" font-size="15" font-weight="660" text-anchor="start">Turbo</text>
+<text x="222" y="233" fill="#486075" font-size="14" font-weight="450" text-anchor="end">5</text>
+<path d="M252.00,228.00 L593.00,228.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M272.17,228.00 L302.36,228.00" stroke="#00835f" stroke-width="3" stroke-linecap="round"/>
+<path d="M272.17,223.00 L272.17,233.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M302.36,223.00 L302.36,233.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="272.42" cy="228" r="6" fill="#00835f" stroke="white" stroke-width="1.5"/>
+<text x="667" y="233" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">0.599</text>
+<path d="M697.00,228.00 L1038.00,228.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M738.95,228.00 L739.18,228.00" stroke="#00835f" stroke-width="3" stroke-linecap="round"/>
+<path d="M738.95,223.00 L738.95,233.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M739.18,223.00 L739.18,233.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="739.06" cy="228" r="6" fill="#00835f" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="233" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">18.5</text>
+<path d="M24.00,255.00 L1115.00,255.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="25" y="292" fill="#10243b" font-size="15" font-weight="650" text-anchor="start">Own</text>
+<text x="125" y="292" fill="#455a79" font-size="15" font-weight="660" text-anchor="start">Meta rc6</text>
+<text x="222" y="292" fill="#486075" font-size="14" font-weight="450" text-anchor="end">1</text>
+<path d="M252.00,287.00 L593.00,287.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M417.61,287.00 L417.61,287.00" stroke="#455a79" stroke-width="3" stroke-linecap="round"/>
+<path d="M417.61,282.00 L417.61,292.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M417.61,282.00 L417.61,292.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="417.61" cy="287" r="6" fill="#455a79" stroke="white" stroke-width="1.5"/>
+<text x="667" y="292" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">4.86</text>
+<path d="M697.00,287.00 L1038.00,287.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M979.58,287.00 L979.58,287.00" stroke="#455a79" stroke-width="3" stroke-linecap="round"/>
+<path d="M979.58,282.00 L979.58,292.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M979.58,282.00 L979.58,292.00" stroke="#455a79" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="979.58" cy="287" r="6" fill="#455a79" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="292" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">124.3</text>
+<text x="125" y="327" fill="#146bd1" font-size="15" font-weight="660" text-anchor="start">Exact</text>
+<text x="222" y="327" fill="#486075" font-size="14" font-weight="450" text-anchor="end">1</text>
+<path d="M252.00,322.00 L593.00,322.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M396.35,322.00 L396.35,322.00" stroke="#146bd1" stroke-width="3" stroke-linecap="round"/>
+<path d="M396.35,317.00 L396.35,327.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M396.35,317.00 L396.35,327.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="396.35" cy="322" r="6" fill="#146bd1" stroke="white" stroke-width="1.5"/>
+<text x="667" y="327" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">4.23</text>
+<path d="M697.00,322.00 L1038.00,322.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M831.34,322.00 L831.34,322.00" stroke="#146bd1" stroke-width="3" stroke-linecap="round"/>
+<path d="M831.34,317.00 L831.34,327.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M831.34,317.00 L831.34,327.00" stroke="#146bd1" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="831.34" cy="322" r="6" fill="#146bd1" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="327" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">59.1</text>
+<text x="125" y="362" fill="#00835f" font-size="15" font-weight="660" text-anchor="start">Turbo</text>
+<text x="222" y="362" fill="#486075" font-size="14" font-weight="450" text-anchor="end">1</text>
+<path d="M252.00,357.00 L593.00,357.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M285.50,357.00 L285.50,357.00" stroke="#00835f" stroke-width="3" stroke-linecap="round"/>
+<path d="M285.50,352.00 L285.50,362.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M285.50,352.00 L285.50,362.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="285.50" cy="357" r="6" fill="#00835f" stroke="white" stroke-width="1.5"/>
+<text x="667" y="362" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">0.982</text>
+<path d="M697.00,357.00 L1038.00,357.00" stroke="#e7edf4" stroke-width="2" stroke-linecap="round"/>
+<path d="M855.05,357.00 L855.05,357.00" stroke="#00835f" stroke-width="3" stroke-linecap="round"/>
+<path d="M855.05,352.00 L855.05,362.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M855.05,352.00 L855.05,362.00" stroke="#00835f" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="855.05" cy="357" r="6" fill="#00835f" stroke="white" stroke-width="1.5"/>
+<text x="1112" y="362" fill="#10243b" font-size="15" font-weight="655" text-anchor="end">69.5</text>
+<path d="M24.00,384.00 L1115.00,384.00" stroke="#d5dfea" stroke-width="1" stroke-linecap="round"/>
+<text x="25" y="419" fill="#486075" font-size="14" font-weight="450" text-anchor="start">The replay of private documents is a single control per runtime. The footprint includes memory retained by the same worker.</text>
+<text x="25" y="443" fill="#486075" font-size="14" font-weight="450" text-anchor="start">M5 Ultra   /   80 GPU cores   /   256 GiB   ·   Muse Glimmer 1.5 30B   ·   low   ·   Each dot is a median. Bars span the observed range.</text>
+</g>
+</svg>

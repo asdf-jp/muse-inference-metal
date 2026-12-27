@@ -47,6 +47,8 @@ concurrency:
 
 jobs:
   plan:
+    # Modified by ASDF Inc. Keep the upstream release workflow off forks.
+    if: github.repository == 'meta-models/muse-inference'
     # Coordination stays on the Mac for now; no GitHub-hosted runner is required.
     # Keep the base labels even when an optional hardware selector is supplied.
     runs-on: &mac-runner >-

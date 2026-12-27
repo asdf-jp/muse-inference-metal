@@ -1,0 +1,11 @@
+{
+  "stock": {
+    "before": "2de8cf4f8c434405fc905792c0e98ba505775e4c90231e059bc0d7f1a50bdcc9",
+    "after": "6df63c1b0c5d8524dc2245d17ade6a1aa54c96118e9c8f46d2d901751404dfdd"
+  },
+  "exact": {
+    "before": "164abd4dbb31f0be9976d85bd0cf6785e62ddb8d50a9b1502eadf7035a56ef2d",
+    "after": "f18619fefd0be8909324cb5e4a9ffa0f8d362ce7e9bbec0039b6c8473ec9d897"
+  },
+  "patch": "c3fd9de8e6c428690da5ebbc3cc6534485967d940842b1e511a223e5e0cb67f0"
+}

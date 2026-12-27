@@ -1,0 +1,239 @@
+diff --git a/backends/mlx/runtime/MLXBackend.cpp b/backends/mlx/runtime/MLXBackend.cpp
+index 6f09b30..2707223 100644
+--- a/backends/mlx/runtime/MLXBackend.cpp
++++ b/backends/mlx/runtime/MLXBackend.cpp
+@@ -1,3 +1,5 @@
++#include "ox_probe.h"
++#include "ox_device.h"
+ //
+ // Copyright (c) Meta Platforms, Inc. and affiliates.
+ // All rights reserved.
+@@ -444,6 +446,7 @@ class MLXBackend final : public ::executorch::runtime::BackendInterface {
+         // tell a chip's GPU core-count bins apart: each bin runs the chains
+         // pinned for the name, correctly, though tuned on one of them. A set
+         // also binds on the chips it names in also_runs_on.
++        (void)ox::profile();
+         const char* enable = std::getenv("ET_MLX_ENABLE_HELION_CACHE_KERNELS");
+         const bool enabled = enable != nullptr && std::strcmp(enable, "1") == 0;
+         if (!enabled && !cache_kernel_sets().empty()) {
+@@ -720,6 +723,7 @@ class MLXBackend final : public ::executorch::runtime::BackendInterface {
+         }
+       }
+ 
++      probe::sample("post");
+       return Error::Ok;
+     } catch (const std::exception& e) {
+       ET_LOG(Error, "MLX execute failed: %s", e.what());
+@@ -806,3 +810,5 @@ const int cache_builders_registered = [] {
+ } // namespace mlx
+ } // namespace backends
+ } // namespace executorch
++
++#include "ox_probe.inc"
+diff --git a/backends/mlx/runtime/MLXBatchedCache.h b/backends/mlx/runtime/MLXBatchedCache.h
+index de48702..917e121 100644
+--- a/backends/mlx/runtime/MLXBatchedCache.h
++++ b/backends/mlx/runtime/MLXBatchedCache.h
+@@ -48,6 +48,15 @@ class MLXBatchedCache : public cache::Cache,
+       : geometry_(geometry), cfg_(cfg) {
+     // Validate creation parameters at the sequence boundary.
+     (void)MLXSequenceCache(geometry_, cfg_);
++    probe_owners[geometry_.dflash_block_size.has_value()] = this;
++  }
++  ~MLXBatchedCache() override {
++    for (auto& p : probe_owners) if (p == this) p = nullptr;
++  }
++  inline static MLXBatchedCache* probe_owners[2] = {};
++  void measure(probe::KV& stats) const {
++    stats.rows = rows_.size();
++    for (const auto& row : rows_) row.second.measure(stats);
+   }
+ 
+   // Total persistent logical tokens across all sequences, including forks.
+@@ -120,6 +129,7 @@ class MLXBatchedCache : public cache::Cache,
+     const auto id = free_id();
+     if (id) {
+       rows_.try_emplace(*id, geometry_, cfg_);
++    probe::sample("open");
+     }
+     return id;
+   }
+@@ -144,6 +154,7 @@ class MLXBatchedCache : public cache::Cache,
+       return std::nullopt;
+     }
+     rows_.try_emplace(*dst, it->second, keep);
++    probe::sample("clone");
+     invalidate_step();
+     return dst;
+   }
+@@ -152,6 +163,7 @@ class MLXBatchedCache : public cache::Cache,
+     if (rows_.erase(seq_id) == 0) {
+       return false;
+     }
++    probe::sample("release");
+     invalidate_step();
+     return true;
+   }
+diff --git a/backends/mlx/runtime/MLXSequenceCache.h b/backends/mlx/runtime/MLXSequenceCache.h
+index 8123524..c4ff4b5 100644
+--- a/backends/mlx/runtime/MLXSequenceCache.h
++++ b/backends/mlx/runtime/MLXSequenceCache.h
+@@ -1,3 +1,4 @@
++#include "ox_probe.h"
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -236,6 +237,13 @@ class Storage {
+     return slots_;
+   }
+   // Addressable slots in the current view, not the backing allocation size.
++  void measure(probe::KV& stats) const {
++    for (auto* pair : {&buffers_}) if (*pair) {
++      stats.add((*pair)->k, ring_);
++      stats.add((*pair)->v, ring_);
++    }
++    if (planes_) std::abort();
++  }
+   int buffer_slots() const {
+     return buffers_ ? buffers_->k.shape(2)
+         : planes_   ? planes_->codes.k.shape(2)
+@@ -873,6 +881,9 @@ class KVAttentionLayer final : public AttentionLayer {
+   int length() const override {
+     return storage_.length();
+   }
++ public:
++  void measure(probe::KV& stats) const { storage_.measure(stats); }
++ private:
+   QuerySpan query_span(int kv_tokens) const override {
+     require(kv_tokens > 0, "sequence: query span needs positive K/V count");
+     const int count = policy_->query_tokens(kv_tokens);
+@@ -1091,6 +1102,14 @@ class MLXSequenceCache final : public cache::Cache,
+   }
+ 
+   // Lazy, independently writable fork with prefix-aware per-layer storage.
++  void measure(probe::KV& stats) const {
++    stats.hi = std::max(stats.hi, size_t(length()));
++    for (auto& layer : layers_) {
++      auto* a = dynamic_cast<sequence::detail::KVAttentionLayer*>(layer.attention.get());
++      if (!a) std::abort();
++      a->measure(stats);
++    }
++  }
+   MLXSequenceCache(const MLXSequenceCache& source, int keep)
+       : capacity_(source.capacity_) {
+     using sequence::detail::require;
+diff --git a/examples/models/muse-glimmer/runtime/mlx_executor.cpp b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+index e893fbf..55c11f5 100644
+--- a/examples/models/muse-glimmer/runtime/mlx_executor.cpp
++++ b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+@@ -1,3 +1,4 @@
++#include "ox_observe.h"
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -219,6 +220,7 @@ runtime::Result<MuseGlimmerBackend> MuseGlimmerMLXExecutor::create(
+     // Each cache shares one logical token budget across all sessions.
+     cache_config.capacity = config.max_sessions * session_capacity;
+     cache_config.kv_dtype = static_cast<int>(dtype);
++    ox_observe::watch().event("kv",0,0,0,int(dtype),width,vocab,config.max_sessions);
+     cache_config.max_write = static_cast<int>(width);
+     std::unique_ptr<DFlash> dflash;
+     if (config.use_dflash) {
+@@ -748,6 +750,7 @@ bool MuseGlimmerMLXExecutor::draft(
+     int context_limit,
+     batching::BatchInput* verification) {
+   const int b = dflash_->block;
++  const auto oxStart = ox_observe::us();
+   if (owners.empty() || owners.size() != anchors.size() ||
+       owners.size() > static_cast<size_t>(dflash_->max_owners) ||
+       context_limit < 0 || context_limit > dflash_->context) {
+@@ -837,6 +840,13 @@ bool MuseGlimmerMLXExecutor::draft(
+     }
+     candidate_ids = logits.const_data_ptr<int64_t>();
+     candidate_scores = scores.const_data_ptr<float>();
++    if(verification)for(size_t i=0;i<owners.size();++i) {
++      const int64_t seed=sessions_.at(owners[i]).seed;
++      ox_observe::watch().event("tableids",0,seed,ends[i],k,proposals,counts[i],0,
++          ox_observe::sha(candidate_ids + i*proposals*k,proposals*k*sizeof(int64_t)));
++      ox_observe::watch().event("tablescores",0,seed,ends[i],k,proposals,counts[i],0,
++          ox_observe::sha(candidate_scores + i*proposals*k*k,proposals*k*k*sizeof(float)));
++    }
+   } else if (
+       logits.dim() != 3 || logits.size(0) != 1 || logits.size(1) != q ||
+       logits.size(2) != spec_->vocab_size ||
+@@ -914,6 +924,8 @@ bool MuseGlimmerMLXExecutor::draft(
+       }
+     }
+   }
++  ox_observe::watch().event(verification?"draft":"drain",oxStart,
++      sessions_.at(owners.front()).seed,ends.front(),int(owners.size()),c,q,proposals);
+   return true;
+ }
+ 
+@@ -983,6 +995,8 @@ bool MuseGlimmerMLXExecutor::speculate(
+         if (j + 1 < b && token == block[j + 1]) {
+           continue;
+         }
++        ox_observe::watch().event("accept",0,state.seed,input.position,
++            int(owners.size()),int(i),b-1,j,ox_observe::sha(block.data(),block.size()*sizeof(block[0])));
+         // Leave the returned correction/bonus uncommitted.
+         if (!rewind(state, position)) {
+           return false;
+@@ -1108,6 +1122,20 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+           }
+         }
+       }
++      auto& ox = ox_observe::watch();
++      const auto oxSeed=sessions_.at(slices.front().sid).seed;
++      const int oxPos=slices.front().position+slices.front().offset;
++      if (!verification && ox.events) {
++        for(const auto& slice:slices) {
++          if(std::holds_alternative<batching::TokenInputPtr>(slice.payload)){
++            const auto& bytes=*std::get<batching::TokenInputPtr>(slice.payload);
++            ox.event("input",0,sessions_.at(slice.sid).seed,slice.position+slice.offset,
++                slice.size,slice.produce_output,int(sizeof(bytes[0])),0,
++                ox_observe::sha(bytes.data()+slice.offset,slice.size*sizeof(bytes[0])));
++          }
++        }
++      }
++      const auto oxCall=ox_observe::us();
+       auto embeddings = embeddings_->materialize(*module_, slices);
+       if (!embeddings.ok() || !*embeddings ||
+           (*embeddings)->scalar_type() != spec_->activation_dtype ||
+@@ -1158,6 +1186,9 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+           data += bytes;
+         }
+       }
++      ox.event(verification?"model":"prompt",oxCall,oxSeed,oxPos,n,rows,
++          int(selected_inputs.size()),int(slices.size()));
++      const auto oxSampling=ox_observe::us();
+       // Consume selected rows once, before the next materialization or forward
+       // reuses the module arena. Dummy prefill logits are discarded.
+       for (size_t row = 0; row < selected_inputs.size(); ++row) {
+@@ -1174,6 +1205,26 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+         // This singleton prediction remains uncommitted until runner feedback.
+         pending.outputs[index] = batching::Output{input.sid, {*token}};
+       }
++      ox.event("sample",oxSampling,oxSeed,oxPos,n,rows,int(selected_inputs.size()),int(verification));
++      if (ox.rows) {
++        bool live=true;
++        for(size_t rr=0;rr<selected_inputs.size();++rr) {
++          auto index=selected_inputs[rr];
++          const auto& in=batch.inputs[index];
++          auto& result=pending.outputs[index];
++          if(!verification || in.offset==0) live=true;
++          if(!live) continue;
++          if(!result || result->tokens.size()!=1) throw std::runtime_error("missing draw");
++          auto& id=result->tokens.front();
++          const int pos=in.position+in.offset+in.size;
++          id=ox.sample(sessions_.at(in.sid).seed,pos,int(id),
++              logits.const_data_ptr<float>()+rr*spec_->vocab_size,spec_->vocab_size,rows,rr);
++          if(verification) {
++            const auto& block=*std::get<batching::TokenInputPtr>(in.payload);
++            if(in.offset+1<block.size()) live=block[in.offset+1]==id;
++          }
++        }
++      }
+     }
+     if (dflash_ && !verification && !speculate(batch, pending)) {
+       return false;

@@ -1,222 +1,29 @@
-# muse-inference
+# muse-inference-metal
 
-Run Meta's Muse models, including [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch), on your own machine. Local inference needs no API key.
+Run **Muse Glimmer 1.5 30B** locally on Apple silicon. This fork of [Meta’s muse-inference](https://github.com/meta-models/muse-inference) tunes Metal kernels and shared prompt caching for the **M5 Ultra**.
 
-You need macOS 26.2 or newer on Apple silicon, or Linux with an NVIDIA GPU or an AMD GPU supported by ROCm 10.0. Python 3.11+.
+[Get started](metal/README.md) · [日本語](metal/docs/ja.md) · [Benchmarks](metal/docs/performance.md) · [Output compatibility](metal/docs/rc7.md)
 
-## Quickstart
+[![Eight simultaneous requests on a cached 512K document. Median completion time was 47.09 seconds for Meta rc6, 37.22 for Exact and 9.82 for Turbo.](metal/docs/results/overview.svg)](metal/docs/performance.md#registered-document-eight-simultaneous-questions)
 
-**Set up an environment** with [uv](https://docs.astral.sh/uv/getting-started/installation/) (skip if yours is already active):
+**Turbo delivered a 4.74× speedup** across five matched sets of eight questions on a cached document. Including the initial read, the speedup was **2.09×**. In this [benchmark](metal/docs/performance.md), Meta **rc6** had one saved prefix slot and both variants had eight. The current build uses **rc7**.
 
-```sh
-uv venv --python 3.12 .venv
-source .venv/bin/activate
-```
+[![Cold-cache Prefill and Decode in tok/s for Meta rc6, Exact and Turbo at 8K, 64K and 512K. At 8K, Turbo processes 3,429 input tokens/s and generates 118.4 tokens/s.](metal/docs/results/throughput.svg)](metal/docs/performance.md#one-active-reader)
 
-<details>
-<summary>CUDA prerequisites</summary>
+[Prefill](metal/docs/protocol.md#counting-time-and-tokens) measures fresh input tokens per second up to the first nonempty response event. Decode measures output tokens per second after that event.
 
-Use x86-64 Linux with glibc 2.34 or newer and an NVIDIA driver that supports CUDA 13.2.
+| Build | When to use it |
+|---|---|
+| **Turbo** | For faster responses, especially when several requests share a long prompt. The same seed can produce different text. |
+| **Exact** | For checking agreement with Meta’s output. Use one slot on the official server and match the [prompt, settings and cache history](metal/docs/rc7.md). |
 
-</details>
+## Get started
 
-<a id="amd-gpus-rocm"></a>
+Use the `main` branch or the source archive. Tested with text on an 80-core M5 Ultra with 256 GiB, macOS 27.0, Xcode 27.3 and Python 3.12.
 
-<details>
-<summary>ROCm prerequisites</summary>
+1. [Install the Metal Toolchain and build](metal/docs/build.md) with `--variant turbo` or `--variant exact`.
+2. [Download the model and send a request](metal/README.md#run-a-local-server). The official INT4 weights are distributed separately.
 
-Use x86-64 Linux with glibc 2.34 or newer, an AMD GPU driver, and the ROCm 10.0 runtime. Download the **10.0.0** wheels for `rocm-sdk-core`, `rocm-sdk-libraries`, and `rocm-sdk-device-<arch>` from [AMD’s wheel index](https://stable.repo.amd.com/rocm/whl-next/).
+[Source layout](metal/docs/source-map.md) · [Reproduce the benchmarks](metal/docs/protocol.md) · [Verify outputs](metal/docs/recheck.md)
 
-```sh
-uv pip install --no-index --no-deps ./rocm_sdk_core-*.whl ./rocm_sdk_libraries-*.whl ./rocm_sdk_device_*.whl
-```
-
-See the [ROCm guide](docs/rocm.md#prerequisites) to find the right device package for your GPU.
-
-</details>
-
-**Mac or NVIDIA CUDA:** Install from PyPI in the active environment:
-
-```sh
-uv pip install muse-inference
-```
-
-**ROCm or a specific release:** Download the wheel from [GitHub Releases](https://github.com/meta-models/muse-inference/releases) instead. From the download folder, run:
-
-```sh
-uv pip install ./muse_inference-*.whl
-```
-
-**Run the inference engine**
-
-```sh
-muse-inference pull glimmer_1_5
-muse-inference serve
-```
-
-On Apple silicon and CUDA, the default checkpoint is text-only. To use images, replace the `pull` command above with **one** of the following, then run `muse-inference serve`:
-
-```sh
-# Apple silicon
-muse-inference pull glimmer_1_5 --variant metal-int4-text-vision
-
-# CUDA INT4 (SM80+)
-muse-inference pull glimmer_1_5 --variant cuda-int4-text-vision
-
-# CUDA NVFP4 (SM120 only)
-muse-inference pull glimmer_1_5 --variant cuda-nvfp4-text-vision
-```
-
-## Other setup options
-
-<details>
-<summary>Remove a cached CUDA checkpoint</summary>
-
-For Glimmer 1.5 on CUDA, `muse-inference pull glimmer --remove` removes the selected variant even if the visible GPU changes. Without a matching selection, it removes the only complete download. If both are cached, specify which one to remove, for example `muse-inference pull glimmer --variant cuda-int4-text --remove`.
-
-</details>
-
-<details>
-<summary>Serve a local model</summary>
-
-Set `MODEL_PATH` to your local `.pte` or `.ptn` file. Local paths use Glimmer 1.5 by default.
-
-```sh
-muse-inference serve --model "$MODEL_PATH"
-```
-
-For a local Glimmer 1.0 export, add `--tokenizer tokenizers/glimmer_1_0`.
-
-For CUDA, export directly with ExecuTorch and keep `aoti_cuda_blob.ptd` beside the `.pte`. The worker uses the model’s Helion prefill kernels (attention and any int4 × int8 GEMMs) by default on a matching GPU. Otherwise it uses the standard kernels. Serving does not require the Helion Python package.
-
-Set `helion_kernels = false` under `[backends.cuda]` or pass `serve --no-helion-kernels` to disable them. `--helion-kernels` overrides a disabled config. On Mac, `helion_attention` and `device_optimized_linears` remain independent.
-
-</details>
-
-<details>
-<summary>Serve images with a .ptn model</summary>
-
-On ROCm, `pull glimmer` downloads and selects the matching vision package automatically. For a local copy of the Glimmer 1.5 export, pass its vision file explicitly.
-
-```sh
-muse-inference serve --model native-int4/model.ptn \
-  --native-vision-ptn native-int4/vision/vision.ptn --native-kv-storage q4_1
-```
-
-The launcher refuses a vision package whose recorded source differs from the model's. DFlash stays on with images when the installed launcher supports it. Otherwise `serve` turns it off and prints one line. A conversation holds one image. To ask about another, send it without the earlier `image_url` part.
-
-</details>
-
-<details>
-<summary>Install from source</summary>
-
-CUDA builds on Linux require Git, Make, the CUDA 13.2 toolkit, and a C++ toolchain with a GCC 12+ runtime. For a ROCm build, see [Building from source](docs/rocm.md#building-from-source).
-On macOS, set up Xcode with the Metal toolchain:
-
-```sh
-sudo xcodebuild -license accept
-xcodebuild -downloadComponent MetalToolchain
-```
-
-From the repository root, run:
-
-```sh
-git submodule sync -- third-party/executorch
-git submodule update --init -- third-party/executorch
-uv pip install -e .
-```
-
-</details>
-
-## Use it
-
-Pick one:
-
-### 1. Coding agent
-
-Install [Pi](https://github.com/earendil-works/pi),
-[Oh My Pi](https://omp.sh), [Hermes Agent](https://hermes-agent.nousresearch.com/),
-or [OpenCode](https://opencode.ai), then launch from your project directory:
-
-```sh
-muse-inference serve pi
-```
-
-Replace `pi` with `omp`, `hermes`, or `opencode` as needed.
-Quitting the agent stops the server.
-
-<img src="img/pi-offline-demo.webp" alt="With Wi-Fi off, Pi uses muse-inference to build an interactive neural network playground.">
-
-[Link to the video](docs/pi-offline-demo.mp4?raw=1)
-
-### 2. Chat in your browser
-
-Install [Open WebUI](https://openwebui.com/) with [uv](https://docs.astral.sh/uv/getting-started/installation/), then launch it:
-
-```sh
-uv tool install --python 3.12 open-webui==0.13.3
-muse-inference serve --launch open-webui
-```
-
-Opens `http://127.0.0.1:8080`. Chats stay on your machine.
-
-<img src="img/open-webui-demo.png" alt="Chatting with Muse Glimmer in Open WebUI" width="600">
-
-### 3. Python
-
-```python
-from muse_inference import Client
-
-g = Client()
-print(g.generate("Name a coffee shop on the moon."))
-```
-
-Chat:
-
-```python
-messages = [{"role": "user", "content": "Give a coffee shop on the moon a tagline."}]
-print(g.chat(messages)["choices"][0]["message"]["content"])
-```
-
-With a vision-capable model such as the ROCm default:
-
-```python
-print(g.generate("What's in this photo?", image="photo.jpg"))
-```
-
-With a video-capable Glimmer 1.5 MLX artifact, save this as `describe.py`:
-
-```python
-import sys
-from muse_inference import Client
-
-print(Client().generate("What happens in this clip?", video=sys.argv[1]))
-```
-
-```sh
-muse-inference serve --model /path/to/model.pte --no-dflash describe.py -- clip.mp4
-```
-
-### 4. HTTP API
-
-Use the ID from `GET /v1/models`. Glimmer 1.5 uses `glimmer_1_5` and the Glimmer 1.0 download uses `muse-glimmer-30B`.
-
-```sh
-curl http://127.0.0.1:8000/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "model": "glimmer_1_5",
-    "messages": [{"role": "user", "content": "Say hello."}],
-    "max_tokens": 500,
-    "reasoning_effort": "low"
-  }'
-```
-
-## Help
-
-```sh
-muse-inference pull --help
-muse-inference serve --help
-```
-
-[default_config.toml](default_config.toml) documents the configuration settings.
+© 2026 ASDF Inc. · [Apache-2.0](LICENSE) · [Notices](NOTICE.md) · [Model and third-party terms](metal/docs/distribution.md)

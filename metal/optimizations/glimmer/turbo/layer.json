@@ -1,0 +1,188 @@
+{
+  "native": {
+    "files": {
+      "backends/mlx/runtime/MLXBackend.cpp": {
+        "after": "ef7fdf6efff4e24e0800657827ca512b1484f689afbdd963b5f8f35b66cf99e0",
+        "before": "232989dc45549a6b7e2dc521f3ff4c1570df6cf6490d568a16f6af600f6348df"
+      },
+      "backends/mlx/runtime/MLXBatchedCache.h": {
+        "after": "cc308cd3797382cec95ed39a725cae1b03852e22a8f8391f3deb83cb29007ce2",
+        "before": "4eec0c3d518147b610fe034e08b3d405f74e3fcfc8f51ceda5aa9cfd5e9ea97c"
+      },
+      "backends/mlx/runtime/MLXInterpreter.h": {
+        "after": "a3a35cc9cfdf301b713cc49c3cd29a614ced0dc333e061bc869da5f127a284f4",
+        "before": "d121ab915ee34b5a8c98d318a834edd863880505809588ce2c92c2c25c63dc32"
+      },
+      "backends/mlx/runtime/MLXSequenceCache.h": {
+        "after": "01d989978a20ce61c9c8c07b826beffb75ae65d8e9ef61ef4cd33ab8838e48e7",
+        "before": "30fde933e7a3e5f3948e778e87061e528d8942f9548ac4a2cdb517d165ef9b11"
+      },
+      "backends/mlx/runtime/m5ultra_policy.h": {
+        "after": "44e10fc9ca75f5db48b0bc642ebc313a54669d48a51c63a0ec9babe312ad096e",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/m5ultra_policy.h"
+      },
+      "backends/mlx/runtime/m5ultra_registry.cpp": {
+        "after": "9a155e949af47c30725eaaffb8253d878662ce8ddfed61acd398b2f9f3feabe1",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/m5ultra_registry.cpp"
+      },
+      "backends/mlx/runtime/per_request.h": {
+        "after": "df3782221d81fa464ba74626f3476c26a8edce176a9ccade3f7143adcc1c793b",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/per_request.h"
+      },
+      "examples/llm_server/cpp/multiplexed_worker.cpp": {
+        "after": "2d1945817d5f8230ce11cb23b525b9c5910108056d2bbcbf591d3ae7237d5502",
+        "before": "755607db8625af654d8610b44cd6c45e18c327e10faa19790ca91642ef261fc0"
+      },
+      "examples/models/muse-glimmer/runtime/mlx_executor.cpp": {
+        "after": "cbb189bddd5ef0aa047c48f8b755bb3b76a9ceff47cc919fdca65bea20a789da",
+        "before": "7377d9255727841339f82850a11b19910eb67bbaa82ec01859b6d4a1f0c5240b"
+      },
+      "examples/models/muse-glimmer/runtime/prompt_preparation.cpp": {
+        "after": "17dc67ef7ed420de4cdd3eec594ec0a2eef08bf33a51ba25d8aa086cb9b07cd1",
+        "before": "2334a666964742701aba962dc813823a67f3eba7aa5c56ca42f276b7d80dee49"
+      },
+      "examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp": {
+        "after": "8a9d95825143f129f50a121c9b5df9443b2a330c900dffc6a88c722fb4d4bccc",
+        "before": "9d92084d72b31be95d8c46f9bb6e8af40568b99159d98bd455dcedfc4dfd262a"
+      },
+      "examples/models/muse-glimmer/runtime/runners/muse_glimmer_batching_worker.cpp": {
+        "after": "7e5bed87a4d2bf037347d99aa4bc6973fbed1a947b8e523467a5d30fb402c143",
+        "before": "8248b35524506cad45c31ccfc7acefc3364dbe5f852001473235ae4b7cdb4479"
+      },
+      "extension/llm/batching/decode_first_scheduler.h": {
+        "after": "30a33261c5bd832720c568ee14ff6a186573bbd1140c44438fd45b17214a5ee5",
+        "before": "77c5f0370010c6180bf5a35757c9751f785d2bf8dedc746c65f6fc4cba27eb01"
+      },
+      "extension/llm/batching/prefix_cache.h": {
+        "after": "a571ec5d104705882f7e024692da1915ebd4109d76fed5067460aadd8d06e116",
+        "before": "c0f781fc7c31c51ea146812dbf39af519e7c2a19512cec7c6e981a614eb96c86"
+      },
+      "extension/llm/batching/runner.cpp": {
+        "after": "abaf1a89554a58362f81d04858119734cc8b768e298e85735881a2c1b0a31c56",
+        "before": "2d345cae1e95ddaa61707d8ff4449796b2d69a8249a7c4c6f42c1eccd3a864c1"
+      },
+      "extension/llm/serving/serving_runtime.cpp": {
+        "after": "ea1e2194df536d4d1b421534221d757fdb2b46f960c8acd608ec92c87cdcef6c",
+        "before": "2e7c4d1923a464a8d7703b984eb35ab82f8b982892015eaa942a003f93f8443d"
+      },
+      "muse_metal/auction.h": {
+        "after": "c4095b7364db418decb592f5deacf76df69bf3ba1830835dba06edd2d080bd18",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/auction.h"
+      },
+      "muse_metal/branch.h": {
+        "after": "3dccd4e3474bf5b52ad078f098c65a70b62e23fc9996db02b8490c48cd403b22",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/branch.h"
+      },
+      "muse_metal/bridge.h": {
+        "after": "9c0b257dd27b69cd372d9af436ec1325afcced75f7004281babba869be84f8d8",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/bridge.h"
+      },
+      "muse_metal/ex_lanes.h": {
+        "after": "4f693719e0de04196709d0bbcae5e5e5ca9644022f9d95bb0b302e1e6084a3e6",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/ex_lanes.h"
+      },
+      "muse_metal/horizon_scheduler.h": {
+        "after": "ef1bbc58c917bcfddce49a0c9262df518967ed9acdf6df81de60a694fd251f4f",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/horizon_scheduler.h"
+      },
+      "muse_metal/horizon_steady.h": {
+        "after": "8f1c87887be0b7e4323e66874f20b0f1fd147ebd6b3d95a1fe0982dbba100fb4",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/horizon_steady.h"
+      },
+      "muse_metal/hz_wave.h": {
+        "after": "6c563120487fa5b82528337c6d85cda72bab3de83d08c650b941760ece2c9fc2",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/hz_wave.h"
+      },
+      "muse_metal/inactive.h": {
+        "after": "3a25a11a683d34457565114fa686f3a012e93afd10c982cd6d6b71c65b4d3f73",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/inactive.h"
+      },
+      "muse_metal/pair1.inc": {
+        "after": "b566022a4b928f10b95e04e204ebe199a737029b5465e3706ab9773ecc8b0913",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/pair1.inc"
+      },
+      "muse_metal/parallel_text.h": {
+        "after": "d34ebeabf6bce075c6bc274894ca93d2faa28bf22e75c2a8b49f57974e177393",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/parallel_text.h"
+      },
+      "muse_metal/q_reference.inc": {
+        "after": "9f9f559bba8d6006591146a54457c43737874924403cba73705ac6cc4e5e93c8",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/q_reference.inc"
+      },
+      "muse_metal/r2market.h": {
+        "after": "e73572e6b91517214fa0f9d20929c63b47d81ee8946793b333434cba4c619425",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/r2market.h"
+      },
+      "muse_metal/roll.h": {
+        "after": "7d6d62412c8b6f887e81308db357c08f1ed3fa57fd183d4becc2ea6e07b47863",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/roll.h"
+      },
+      "muse_metal/trim.h": {
+        "after": "93d7fb83a6b98a2548ff82cbb7ac6eeacb861f36faa4e46cc2c28d2697bfe91b",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/trim.h"
+      },
+      "muse_metal/tv_device.h": {
+        "after": "31075b2abd7cbf8aa2d7b9f6ff58439ade4a7a66b3f9e5b582a25a2755db4d24",
+        "before": null,
+        "copy": "optimizations/glimmer/turbo/files/tv_device.h"
+      }
+    },
+    "patch": "2608ae43402acdfce785887b1bb8c03b00f0bd628e38e4faac459dc4a94248fc"
+  },
+  "python": {
+    "files": {
+      "_glimmer_chat.py": {
+        "after": "3a8991b3c03028d08d482b6733f4b88b1e44d46e531d75e36f9c07619262ff06",
+        "before": "8524d5531063aca46c5917ad2b4e388e4331b03227ce164994e72a460aa19114",
+        "checkout": "python/src/muse_inference/_glimmer_chat.py"
+      },
+      "_m5_requests.py": {
+        "after": "f9bbc70dcdb4ba6f8b1c6305401e5f4af9232861eb9b8e2a371855840dd358d6",
+        "before": null,
+        "checkout": "python/src/muse_inference/_m5_requests.py"
+      },
+      "_vendor/glimmer/serve.py": {
+        "after": "6c337883d4058ddaf6dcf60440b2b4433049a994f03dcab4607405a53030d890",
+        "before": "4085f61f1f9b2d6b85b25d837c66f0a96c6f5d068c0c264aa7808955d4d90287"
+      },
+      "_vendor/llm_server/multiplexed_worker_client.py": {
+        "after": "352108440c586d2ae979ec1f7a2a727060824678f44365ffa5999fdda5d3c9fa",
+        "before": "9d30541022c5bc294f794318d2d0011646a366f0e955554532135ce11a31c3e6"
+      },
+      "_vendor/llm_server/protocol.py": {
+        "after": "a5068d1a2358fdc94c35f5d91406d6a98ae8cd134e7f4fc7567b5483b91f73a5",
+        "before": "54806874ef8c468d3707310922817f45db9e38b356595963464cbeb5a905134d"
+      },
+      "_vendor/llm_server/serving_chat.py": {
+        "after": "e38631c9992d328551ec75363b1c1375e8fcb66b08ecade6f4bd64aa70a394b0",
+        "before": "c0b3bab15a3685b3f61baa16ca5e1f122dc821f24a857aed1c9faf85fbf4f5e6"
+      },
+      "_vendor/llm_server/session_runtime.py": {
+        "after": "6956c58615aa1fb385614db556dd841293d21dd16f72576769682cf450055d70",
+        "before": "dedc1c9fe24bb4dd416b72d9f36a6bed30a636a4c2f2205679b0d391365b5f57"
+      },
+      "_vendor/llm_server/worker_client.py": {
+        "after": "28c8f9baa77d419733b309565df57e22df380109b20554253c7a2c1df77a099b",
+        "before": "d5e102e6a51c4458b386d05487ef8223a169193fdd02ea6b603d0fab1a78dd49"
+      }
+    },
+    "patch": "3de43ed5026843d57fdb672e212d00420be9f89946aab6cb786e7d25caf47ff9"
+  }
+}

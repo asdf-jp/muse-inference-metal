@@ -1,0 +1,30 @@
+diff --git a/_vendor/glimmer/serve.py b/_vendor/glimmer/serve.py
+index 9db979b..3e68acb 100644
+--- a/_vendor/glimmer/serve.py
++++ b/_vendor/glimmer/serve.py
+@@ -396,14 +396,14 @@ class MuseGlimmerServingChat(ServingChat):
+                 requested = max(1, requested)
+             try:
+                 if len(text.encode("utf-8")) + offset + requested <= self._max_context:
+-                    
++                    print("Exact input bound", flush=True)
+                     return None
+             except UnicodeError:
+                 pass
+         if 2048 <= len(text) <= 8 * 1024 * 1024:
+             previous = self._ox_last_count
+             if previous is not None and previous[0] == text and previous[1] == offset:
+-                
++                print("Exact input recount", flush=True)
+                 return previous[2]
+             # The pinned byte-BPE tokenizer has isolated pre-tokens.
+             # Recompute lengths for both suffixes; the offset cancels.
+@@ -429,7 +429,7 @@ class MuseGlimmerServingChat(ServingChat):
+                     after = self._template.count_tokens(text[cut:])
+                     if (type(before) is int and type(after) is int
+                             and previous[2] - offset > before > 0 and after > 0):
+-                        pass
++                        print("Exact input reedit", flush=True)
+                         exact = previous[2] - before + after
+                     break
+             if exact is None:

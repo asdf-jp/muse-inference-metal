@@ -1,0 +1,167 @@
+{
+  "upstream": [
+    {
+      "dir": "executorch",
+      "rev": "3c0b0e2a0cee5d5915c3f3c3ab3261b74d01d574",
+      "file": "executorch-3c0b0e2a0cee.tar.gz",
+      "sha256": "82b00729f89ad90afe880a6d703d9b726ea1719f63573c303d60d3d08af80c64",
+      "url": "https://codeload.github.com/pytorch/executorch/tar.gz/3c0b0e2a0cee5d5915c3f3c3ab3261b74d01d574"
+    },
+    {
+      "dir": "muse",
+      "rev": "0cad95b10701044ebd21a02d49736fc519d7fbbc",
+      "file": "muse-inference-0cad95b10701.tar.gz",
+      "sha256": "ed1575f894f02ac77f0510ab98cc187dda6d61958914c837530761965d8b907e",
+      "url": "https://codeload.github.com/meta-models/muse-inference/tar.gz/0cad95b10701044ebd21a02d49736fc519d7fbbc"
+    },
+    {
+      "dir": "stb",
+      "rev": "f0569113c93ad095470c54bf34a17b36646bbbb5",
+      "file": "stb-f0569113c93a.tar.gz",
+      "sha256": "4d05c96640ae3a8cbdafdad8d344b50ce610802f78aee80154acdb8e266282e0",
+      "url": "https://codeload.github.com/nothings/stb/tar.gz/f0569113c93ad095470c54bf34a17b36646bbbb5"
+    },
+    {
+      "dir": "executorch/third-party/flatbuffers",
+      "rev": "595bf0007ab1929570c7671f091313c8fc20644e",
+      "file": "flatbuffers-595bf0007ab1.tar.gz",
+      "sha256": "987300083ec1f1b095d5596ef8fb657ba46c45d786bc866a5e9029d7590a5e48",
+      "url": "https://codeload.github.com/google/flatbuffers/tar.gz/595bf0007ab1929570c7671f091313c8fc20644e"
+    },
+    {
+      "dir": "executorch/third-party/flatcc",
+      "rev": "896db54787e8b730a6be482c69324751f3f5f117",
+      "file": "flatcc-896db54787e8.tar.gz",
+      "sha256": "1bbc825f3039484e5bd46dce408b9dc392e86172b480c335c8f765110cc3f9ff",
+      "url": "https://codeload.github.com/dvidelabs/flatcc/tar.gz/896db54787e8b730a6be482c69324751f3f5f117"
+    },
+    {
+      "dir": "executorch/third-party/gflags",
+      "rev": "a738fdf9338412f83ab3f26f31ac11ed3f3ec4bd",
+      "file": "gflags-a738fdf93384.tar.gz",
+      "sha256": "d68d13fd62957314d67b239bea6d6957b11e58ce53fa0e8d6f5ecb212ec7f9e0",
+      "url": "https://codeload.github.com/gflags/gflags/tar.gz/a738fdf9338412f83ab3f26f31ac11ed3f3ec4bd"
+    },
+    {
+      "dir": "executorch/third-party/json",
+      "rev": "ac0133ea89a8fd730a9cc9649c5226a9995dc3e1",
+      "file": "json-ac0133ea89a8.tar.gz",
+      "sha256": "b506807d4b3aaed86fa3a21f44ee555ca1d25e840188d569592629ade84e1792",
+      "url": "https://codeload.github.com/nlohmann/json/tar.gz/ac0133ea89a8fd730a9cc9649c5226a9995dc3e1"
+    },
+    {
+      "dir": "executorch/third-party/pocketfft",
+      "rev": "8187407446316c3d16f15e5395dabd4b22f4fec7",
+      "file": "pocketfft-818740744631.tar.gz",
+      "sha256": "f475940337e6fce084448501aa80adab2149f1f5c44fb0a9b95d9cefa2685e25",
+      "url": "https://codeload.github.com/mreineck/pocketfft/tar.gz/8187407446316c3d16f15e5395dabd4b22f4fec7"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers",
+      "rev": "957c0538e7de680af696a9d807c5a7379016f432",
+      "file": "tokenizers-957c0538e7de.tar.gz",
+      "sha256": "9e1d8507d1f6bd3b159865d9b4e37d52d6211e48a02457ad9e1a35d811340cf5",
+      "url": "https://codeload.github.com/meta-pytorch/tokenizers/tar.gz/957c0538e7de680af696a9d807c5a7379016f432"
+    },
+    {
+      "dir": "executorch/backends/mlx/third-party/mlx",
+      "rev": "cfc675e9e59cb6ee29a647cf8fe87ef844eff879",
+      "file": "mlx-cfc675e9e59c.tar.gz",
+      "sha256": "932473c50f96f776b60cb75914840c3e472c412558c3c9cb95c8c6fe87a93c44",
+      "url": "https://codeload.github.com/ml-explore/mlx/tar.gz/cfc675e9e59cb6ee29a647cf8fe87ef844eff879"
+    },
+    {
+      "dir": "executorch/backends/xnnpack/third-party/FP16",
+      "rev": "4dfe081cf6bcd15db339cf2680b9281b8451eeb3",
+      "file": "FP16-4dfe081cf6bc.tar.gz",
+      "sha256": "90f20492621d5ed80b442aa682ff92d7ccf333ac8fac4a10e7e02afb159f3c13",
+      "url": "https://codeload.github.com/Maratyszcza/FP16/tar.gz/4dfe081cf6bcd15db339cf2680b9281b8451eeb3"
+    },
+    {
+      "dir": "executorch/backends/xnnpack/third-party/FXdiv",
+      "rev": "b408327ac2a15ec3e43352421954f5b1967701d1",
+      "file": "FXdiv-b408327ac2a1.tar.gz",
+      "sha256": "9ccf554541666b5c089ad5dd465141d671c99971f36d72f313652f5c49ffce14",
+      "url": "https://codeload.github.com/Maratyszcza/FXdiv/tar.gz/b408327ac2a15ec3e43352421954f5b1967701d1"
+    },
+    {
+      "dir": "executorch/backends/xnnpack/third-party/cpuinfo",
+      "rev": "783a616b2197d7e48d6507210d1d0009fbf1f590",
+      "file": "cpuinfo-783a616b2197.tar.gz",
+      "sha256": "4bc79238a99a4131eb7865c5917b712ece65e893be91d45d219623538ed93e92",
+      "url": "https://codeload.github.com/pytorch/cpuinfo/tar.gz/783a616b2197d7e48d6507210d1d0009fbf1f590"
+    },
+    {
+      "dir": "executorch/backends/xnnpack/third-party/pthreadpool",
+      "rev": "a56dcd79c699366e7ac6466792c3025883ff7704",
+      "file": "pthreadpool-a56dcd79c699.tar.gz",
+      "sha256": "0663f88fbfc3e7e2c3e2522e18a460af94367aade7a5caf20b037b2eb7940173",
+      "url": "https://codeload.github.com/google/pthreadpool/tar.gz/a56dcd79c699366e7ac6466792c3025883ff7704"
+    },
+    {
+      "dir": "executorch/kernels/optimized/third-party/eigen",
+      "rev": "729443409942a1816ddf74b95224003b83f4925c",
+      "file": "eigen-729443409942.tar.gz",
+      "sha256": "79cc40f7c59c2d16ac0e6bed2e1778ba8387cafeec87fcd74899613d47633e23",
+      "url": "https://codeload.github.com/eigen-mirror/eigen/tar.gz/729443409942a1816ddf74b95224003b83f4925c"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers/third-party/abseil-cpp",
+      "rev": "7d96b2e93d9a84530748b68abd2f97595c51ecf4",
+      "file": "abseil-cpp-7d96b2e93d9a.tar.gz",
+      "sha256": "ef80eb5540e889f27f386cf1df449c78b532e1d8e1e9e342344da136939700ff",
+      "url": "https://codeload.github.com/abseil/abseil-cpp/tar.gz/7d96b2e93d9a84530748b68abd2f97595c51ecf4"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers/third-party/json",
+      "rev": "e6cafa573aac6ed9227f752a5371c0b3f436307d",
+      "file": "json-e6cafa573aac.tar.gz",
+      "sha256": "0b0fdb7f3065b1bd2c34a6faf369f8e4a19b60832298bab498456dd0a832a730",
+      "url": "https://codeload.github.com/nlohmann/json/tar.gz/e6cafa573aac6ed9227f752a5371c0b3f436307d"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers/third-party/pcre2",
+      "rev": "7978954dbd2efc6f2196869290553cf1871b4ce6",
+      "file": "pcre2-7978954dbd2e.tar.gz",
+      "sha256": "694f0cd702ea5e1ac2862c75809db6ff22153333d4b1e768b2f9b36c17a2a065",
+      "url": "https://codeload.github.com/PCRE2Project/pcre2/tar.gz/7978954dbd2efc6f2196869290553cf1871b4ce6"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers/third-party/re2",
+      "rev": "6dcd83d60f7944926bfd308cc13979fc53dd69ca",
+      "file": "re2-6dcd83d60f79.tar.gz",
+      "sha256": "b26ba918fe9f74c897cd8a247c6c86836275e5af0d198719e4679967dcf68395",
+      "url": "https://codeload.github.com/google/re2/tar.gz/6dcd83d60f7944926bfd308cc13979fc53dd69ca"
+    },
+    {
+      "dir": "executorch/extension/llm/tokenizers/third-party/sentencepiece",
+      "rev": "bcc6390ab257c13056b7318983b35b8e1bbf442d",
+      "file": "sentencepiece-bcc6390ab257.tar.gz",
+      "sha256": "3bb36ea15e684c64976b3b6c31f1dea9d6e09dbe9c1bfd5689428b921825c91d",
+      "url": "https://codeload.github.com/google/sentencepiece/tar.gz/bcc6390ab257c13056b7318983b35b8e1bbf442d"
+    }
+  ],
+  "mlx": {
+    "metal_cpp": {
+      "file": "metal-cpp_26.zip",
+      "sha256": "4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4",
+      "revision": null,
+      "url": "https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip",
+      "dir": "metal-cpp"
+    },
+    "json": {
+      "file": "json.tar.xz",
+      "sha256": "d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d",
+      "revision": null,
+      "url": "https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz",
+      "dir": "json"
+    },
+    "fmt": {
+      "file": "fmt.tar.gz",
+      "sha256": "2bc1fe4a5b6d5d6a614239b4ca1d520e66e152a02d3d262684d26dfd6ab3438a",
+      "revision": "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f",
+      "url": "https://codeload.github.com/fmtlib/fmt/tar.gz/407c905e45ad75fc29bf0f9bb7c5c2fd3475976f",
+      "dir": "fmt-407c905e45ad75fc29bf0f9bb7c5c2fd3475976f"
+    }
+  }
+}

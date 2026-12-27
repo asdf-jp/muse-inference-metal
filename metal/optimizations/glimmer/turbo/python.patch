@@ -1,0 +1,109 @@
+diff --git a/_vendor/glimmer/serve.py b/_vendor/glimmer/serve.py
+index 9969d7a..4a43eb6 100644
+--- a/_vendor/glimmer/serve.py
++++ b/_vendor/glimmer/serve.py
+@@ -329,6 +329,9 @@ def _normalize_image_request(  # noqa: C901
+ 
+ 
+ class MuseGlimmerServingChat(ServingChat):
++    async def _m5_prompt_count(self, prompt, req):
++        return self._count_prompt_tokens(prompt)
++
+     def __init__(
+         self,
+         *args,
+@@ -527,7 +530,7 @@ class MuseGlimmerServingChat(ServingChat):
+         prompt_input = self._with_images(prompt_input, images)
+         count = None
+         if self._max_context:
+-            count = self._count_prompt_tokens(prompt_input)
++            count = await self._m5_prompt_count(prompt_input, req)
+             if count is not None:
+                 requested = req.resolved_max_tokens()
+                 if count >= self._max_context:
+diff --git a/_vendor/llm_server/multiplexed_worker_client.py b/_vendor/llm_server/multiplexed_worker_client.py
+index 745c8f8..5b77a76 100644
+--- a/_vendor/llm_server/multiplexed_worker_client.py
++++ b/_vendor/llm_server/multiplexed_worker_client.py
+@@ -270,7 +270,7 @@ class MultiplexedWorkerClient:
+         proc: asyncio.subprocess.Process,
+         max_named_sessions: int = 0,
+         max_inflight_requests: int = 64,
+-        mailbox_capacity: int = 64,
++        mailbox_capacity: int = 256,
+         max_buffered_chars: int = 1024 * 1024,
+         max_message_bytes: int = _MAX_MESSAGE_BYTES,
+         max_request_bytes: int = _MAX_REQUEST_BYTES,
+@@ -905,7 +905,7 @@ async def spawn_multiplexed_worker(
+     cwd: Optional[str] = None,
+     *,
+     stderr=None,
+-    mailbox_capacity: int = 64,
++    mailbox_capacity: int = 256,
+     max_buffered_chars: int = 1024 * 1024,
+     max_message_bytes: int = _MAX_MESSAGE_BYTES,
+     max_request_bytes: int = _MAX_REQUEST_BYTES,
+diff --git a/_vendor/llm_server/protocol.py b/_vendor/llm_server/protocol.py
+index 90d3edd..34c348d 100644
+--- a/_vendor/llm_server/protocol.py
++++ b/_vendor/llm_server/protocol.py
+@@ -172,6 +172,7 @@ class CompletionTokensDetails(BaseModel):
+ 
+ 
+ class Usage(BaseModel):
++    m5_policy: Optional[dict] = None
+     prompt_tokens: int = 0
+     completion_tokens: int = 0
+     total_tokens: int = 0
+diff --git a/_vendor/llm_server/serving_chat.py b/_vendor/llm_server/serving_chat.py
+index c271b96..a7a5331 100644
+--- a/_vendor/llm_server/serving_chat.py
++++ b/_vendor/llm_server/serving_chat.py
+@@ -685,6 +685,7 @@ class ServingChat:
+         ):
+             reasoning_tokens = self._reasoning_token_counter(stats.generated_token_ids)
+         return Usage(
++            m5_policy=getattr(stats, "m5_policy", None),
+             prompt_tokens=stats.prompt_tokens,
+             completion_tokens=stats.completion_tokens,
+             total_tokens=stats.prompt_tokens + stats.completion_tokens,
+diff --git a/_vendor/llm_server/session_runtime.py b/_vendor/llm_server/session_runtime.py
+index f8e8a24..d5e909f 100644
+--- a/_vendor/llm_server/session_runtime.py
++++ b/_vendor/llm_server/session_runtime.py
+@@ -126,6 +126,7 @@ class GenStats:
+     matched_stop: Optional[str] = ""
+     # Warm-resume accounting: tokens served from the session's resident
+     # state vs prefilled this request, and why.
++    m5_policy: Optional[dict] = None
+     reused_prompt_tokens: int = 0
+     prefilled_prompt_tokens: int = 0
+     session_reset_reason: Optional[str] = None
+@@ -192,6 +193,7 @@ def _copy_stats(stats: GenStats, s) -> None:
+     stats.vision_encoder_ms = getattr(s, "vision_encoder_ms", None)
+     stats.cancelled = getattr(s, "cancelled", False)
+     stats.generated_token_ids = getattr(s, "generated_token_ids", None)
++    stats.m5_policy = getattr(s, "m5_policy", None)
+     stats.terminal_received = True
+ 
+ 
+diff --git a/_vendor/llm_server/worker_client.py b/_vendor/llm_server/worker_client.py
+index 074bd4c..250744f 100644
+--- a/_vendor/llm_server/worker_client.py
++++ b/_vendor/llm_server/worker_client.py
+@@ -59,6 +59,7 @@ class WorkerStats:
+     # session's resident KV state vs actually prefilled this request, and why
+     # ("new"|"exact_prefix"|"prefix_clone"|"dirty"|"mismatch"|"equal"). Not exposed as OpenAI
+     # usage; logged for measuring warm-resume hit rate. None on older workers.
++    m5_policy: Optional[dict] = None
+     reused_prompt_tokens: int = 0
+     prefilled_prompt_tokens: int = 0
+     session_reset_reason: Optional[str] = None
+@@ -91,6 +92,7 @@ class WorkerStats:
+             num_generated_tokens=msg.get("completion_tokens", 0),
+             finish_reason=msg.get("finish_reason"),
+             matched_stop=(msg["matched_stop"] or "") if "matched_stop" in msg else None,
++            m5_policy=msg.get("m5_policy"),
+             reused_prompt_tokens=msg.get("reused_prompt_tokens", 0),
+             prefilled_prompt_tokens=msg.get("prefilled_prompt_tokens", 0),
+             session_reset_reason=msg.get("session_reset_reason"),

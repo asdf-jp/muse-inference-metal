@@ -1,0 +1,7 @@
+folder,label,finished,excluded,C,prompt,new,cached,out,observed_s,proc_peak_GiB,pressure_max,swap_change_MiB,compressor_max_GiB,observed_first
+interrupted_reserve_s512_official,first,True,True,1,524288,524288,0,256,601.3388977507129,28.63106,1,0.0,5.4486,
+interrupted_reserve_s512_official,repeat,True,True,1,524288,1,524287,256,11.004722666926682,29.14447,1,0.0,5.4468,
+interrupted_reserve_s512_official,shared,False,True,8,,,,,15.517590667121112,,,,,8
+interrupted_s512_official,first,True,False,1,524288,524288,0,256,597.0285994997248,28.64665,1,0.0,0.2337,
+interrupted_s512_official,repeat,True,False,1,524288,1,524287,256,10.986667916178703,29.18117,1,0.0,0.2337,
+interrupted_s512_official,shared,False,True,8,,,,,15.648473500274122,,,,,8

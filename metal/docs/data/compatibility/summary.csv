@@ -1,0 +1,69 @@
+test,reference,candidate,requests,identical_request_bodies,same_id_sequences,ref_ids,candidate_ids,fixed_positions,fp32_rows_equal,draws_equal,rows_over_eight,note
+archive-xhigh-cap1,rc6/1,exact/1,104,,104,50827,50827,50827,50827,50827,0,Archived sequences and observer scores
+archive-xhigh-cap4,rc6/1,exact/4,30,,30,2988,2988,2988,2988,2988,2151,Archived sequences and observer scores
+archive-xhigh-cap8,rc6/1,exact/8,58,,58,5928,5928,5928,5928,5928,4771,Archived sequences and observer scores
+archive-xhigh-cap16,rc6/1,exact/16,114,,114,11808,11808,11808,11808,11808,9775,Archived sequences and observer scores
+archive-low,rc6/1,exact/1,23,23,23,5230,5230,,,,,Separate ID replay
+archive-low,rc6/1,turbo/1,23,23,0,5230,5139,,,,,Separate ID replay
+replay-low,rc6/1,exact/1,23,23,23,5230,5230,,,,,"Normal binaries, generated IDs"
+replay-low,rc6/1,turbo/1,23,23,0,5230,5139,,,,,"Normal binaries, generated IDs"
+ordinary1,rc6/1,exact/1,7,7,7,1303,1303,,,,,Ordinary workers only
+ordinary8,rc6/8,exact/8,10,10,0,2560,2560,,,,,Ordinary workers only
+single-8,rc6/1,exact/1,5,5,5,1047,1047,1047,1047,1047,0,Ordered cap-one reference
+boundary-8,rc6/1,rc6/8,10,10,8,1280,1280,,,,,Ordered cap-one reference
+boundary-8,rc6/1,rc8-d8/8,10,10,8,1280,1280,1280,1024,1260,0,Ordered cap-one reference
+boundary-8,rc6/1,rc8-d1/8,10,10,10,1280,1280,1280,1280,1280,0,Ordered cap-one reference
+boundary-8,rc6/1,exact/8,10,10,10,1280,1280,1280,1280,1280,0,Ordered cap-one reference
+shared-8,rc6/1,exact/8,10,10,10,2560,2560,2560,2560,2560,1990,Ordered cap-one reference
+independent-8,rc6/1,exact/8,8,8,8,2048,2048,2048,2048,2048,1997,Ordered cap-one reference
+shared-64,rc6/1,exact/8,10,10,10,2560,2560,2560,2560,2560,1969,Ordered cap-one reference
+bridge-8,rc6/1,rc6/8,10,10,0,2560,2560,,,,,Ordered cap-one reference
+bridge-8,rc6/1,rc8-d8/8,10,10,0,2560,2560,2560,0,2290,1989,Ordered cap-one reference
+bridge-8,rc6/1,rc8-d1/8,10,10,2,2560,2560,2560,527,2334,48,Ordered cap-one reference
+bridge-8,rc6/1,exact/8,10,10,10,2560,2560,2560,2560,2560,1990,Ordered cap-one reference
+serial-8,rc6/1,rc6/8,10,10,0,2560,2560,,,,,Ordered cap-one reference
+serial-8,rc6/1,rc8-d8/8,10,10,0,2560,2560,2560,0,2288,0,Ordered cap-one reference
+serial-8,rc6/1,rc8-d1/8,10,10,10,2560,2560,2560,2560,2560,0,Ordered cap-one reference
+serial-8,rc6/1,exact/8,10,10,10,2560,2560,2560,2560,2560,0,Ordered cap-one reference
+shared-512,rc6/1,exact/8,10,10,10,2560,2560,2560,2560,2560,1958,Ordered cap-one reference
+restore-vx8j,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx8e,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx32,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx128,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx256,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx512,rc6/1,exact/1,6,6,6,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vx1m,rc6/1,exact/1,6,6,6,992,992,992,992,992,0,Ordered cap-one reference
+restore-vxs4,rc6/1,exact/4,13,13,13,1174,1174,1174,1174,1174,1003,Ordered cap-one reference
+restore-vxs8,rc6/1,exact/8,25,25,25,2324,2324,2324,2324,2324,2049,Ordered cap-one reference
+restore-vxs16,rc6/1,exact/16,49,49,49,4624,4624,4624,4624,4624,4272,Ordered cap-one reference
+restore-vxi4,rc6/1,exact/4,4,4,4,640,640,640,640,640,131,Ordered cap-one reference
+restore-vxi8,rc6/1,exact/8,8,8,8,1280,1280,1280,1280,1280,672,Ordered cap-one reference
+restore-vxi16,rc6/1,exact/16,16,16,16,2560,2560,2560,2560,2560,1249,Ordered cap-one reference
+restore-vxl4,rc6/1,exact/4,13,13,13,1174,1174,1174,1174,1174,1025,Ordered cap-one reference
+restore-vxl8,rc6/1,exact/8,25,25,25,2324,2324,2324,2324,2324,2053,Ordered cap-one reference
+restore-vxl16,rc6/1,exact/16,49,49,49,4624,4624,4624,4624,4624,4253,Ordered cap-one reference
+restore-vxp0,rc6/1,exact/1,4,4,4,14560,14560,14560,14560,14560,0,Ordered cap-one reference
+restore-vxp0retry,rc6/1,exact/1,4,4,4,17110,17110,17110,17110,17110,0,Ordered cap-one reference
+restore-vxp1,rc6/1,exact/1,4,4,4,2988,2988,2988,2988,2988,0,Ordered cap-one reference
+restore-vxp2,rc6/1,exact/1,4,4,4,3080,3080,3080,3080,3080,0,Ordered cap-one reference
+restore-vxp3,rc6/1,exact/1,4,4,4,1200,1200,1200,1200,1200,0,Ordered cap-one reference
+restore-vxseeds,rc6/1,exact/1,12,12,12,2816,2816,2816,2816,2816,0,Ordered cap-one reference
+restore-vxmodes,rc6/1,exact/1,16,16,16,1024,1024,1024,1024,1024,0,Ordered cap-one reference
+restore-vxedge,rc6/1,exact/1,3,3,3,409,409,409,409,409,0,Ordered cap-one reference
+restore-vxedits,rc6/1,exact/1,11,11,11,504,504,504,504,504,0,Ordered cap-one reference
+history-fixed-512,rc6/8,exact/8,26,2,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+history-fixed-64,rc6/8,exact/8,26,26,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+history-fixed-8,rc6/8,exact/8,26,26,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+history-fixed-512,rc6/8,turbo/8,26,2,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+history-fixed-64,rc6/8,turbo/8,26,26,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+history-fixed-8,rc6/8,turbo/8,26,26,0,6656,6656,,,,,Matched prompt and seed. Archived digest
+measured-fixed-512,rc6/8,exact/8,66,66,0,16896,16896,,,,,Direct free ID array comparison
+measured-fixed-64,rc6/8,exact/8,130,130,0,33280,33280,,,,,Direct free ID array comparison
+measured-fixed-8,rc6/8,exact/8,130,130,0,33280,33280,,,,,Direct free ID array comparison
+measured-register,rc6/8,exact/8,5,5,5,5,5,,,,,Direct free ID array comparison
+measured-rp,rc6/8,exact/8,12,12,0,5769,5961,,,,,Direct free ID array comparison
+measured-fixed-512,rc6/8,turbo/8,66,66,0,16896,16896,,,,,Direct free ID array comparison
+measured-fixed-64,rc6/8,turbo/8,130,130,0,33280,33280,,,,,Direct free ID array comparison
+measured-fixed-8,rc6/8,turbo/8,130,130,0,33280,33280,,,,,Direct free ID array comparison
+measured-register,rc6/8,turbo/8,5,5,5,5,5,,,,,Direct free ID array comparison
+measured-rp,rc6/8,turbo/8,12,12,0,5769,5701,,,,,Direct free ID array comparison

@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.patch -text
+*.inc -text
+*.h -text
+*.cpp -text
+*.svg text eol=lf
+*.csv text eol=lf
+notices/inputs/*.txt -text
+

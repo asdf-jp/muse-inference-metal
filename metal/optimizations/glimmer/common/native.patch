@@ -1,0 +1,44 @@
+diff --git a/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp b/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
+--- a/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
++++ b/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
+@@ -36,8 +36,6 @@
+ namespace mlx::core::metal {
+ 
+ namespace {
+-
+-constexpr const char* default_mtllib_path = METAL_PATH;
+ 
+ const std::string& metal_gpu_arch() {
+   static std::string gpu_arch_ = []() {
+@@ -223,7 +221,7 @@
+     return lib;
+   }
+ 
+-  NS::Error* error[6];
++  NS::Error* error[6] = {};
+   MTL::Library* lib;
+   // First try the colocated mlx.metallib
+   std::tie(lib, error[0]) = load_colocated_library(device, "mlx");
+@@ -265,19 +263,9 @@
+     return lib;
+   }
+ 
+-  // Finally try default_mtllib_path
+-  std::tie(lib, error[4]) = load_library_from_path(device, default_mtllib_path);
+-  if (!lib) {
+-    std::ostringstream msg;
+-    msg << "Failed to load the default metallib. ";
+-    for (int i = 0; i < 6; i++) {
+-      if (error[i] != nullptr) {
+-        msg << error[i]->localizedDescription()->utf8String() << " ";
+-      }
+-    }
+-    throw std::runtime_error(msg.str());
+-  }
+-  return lib;
++  // Modified for the standalone Glimmer package. Do not consult a
++  // developer's absolute build path if the bundled shader file is missing.
++  throw std::runtime_error("Missing or invalid bundled mlx.metallib");
+ }
+ 
+ MTL::Library* load_library(

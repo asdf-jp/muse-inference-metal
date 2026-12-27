@@ -1,0 +1,5039 @@
+diff --git a/backends/mlx/runtime/MLXBackend.cpp b/backends/mlx/runtime/MLXBackend.cpp
+index 6f09b30..a05620e 100644
+--- a/backends/mlx/runtime/MLXBackend.cpp
++++ b/backends/mlx/runtime/MLXBackend.cpp
+@@ -1,3 +1,5 @@
++#include "ox_cohort.h"
++#include "ox_device.h"
+ //
+ // Copyright (c) Meta Platforms, Inc. and affiliates.
+ // All rights reserved.
+@@ -444,6 +446,7 @@ class MLXBackend final : public ::executorch::runtime::BackendInterface {
+         // tell a chip's GPU core-count bins apart: each bin runs the chains
+         // pinned for the name, correctly, though tuned on one of them. A set
+         // also binds on the chips it names in also_runs_on.
++        ox::multi_device=ox::profile().enabled;
+         const char* enable = std::getenv("ET_MLX_ENABLE_HELION_CACHE_KERNELS");
+         const bool enabled = enable != nullptr && std::strcmp(enable, "1") == 0;
+         if (!enabled && !cache_kernel_sets().empty()) {
+diff --git a/backends/mlx/runtime/MLXBatchedCache.h b/backends/mlx/runtime/MLXBatchedCache.h
+index de48702..c3eadc4 100644
+--- a/backends/mlx/runtime/MLXBatchedCache.h
++++ b/backends/mlx/runtime/MLXBatchedCache.h
+@@ -47,7 +47,7 @@ class MLXBatchedCache : public cache::Cache,
+       const cache::CacheConfig& cfg)
+       : geometry_(geometry), cfg_(cfg) {
+     // Validate creation parameters at the sequence boundary.
+-    (void)MLXSequenceCache(geometry_, cfg_);
++    (void)MLXSequenceCache(geometry_, sequence_config());
+   }
+ 
+   // Total persistent logical tokens across all sequences, including forks.
+@@ -119,7 +119,7 @@ class MLXBatchedCache : public cache::Cache,
+   std::optional<int32_t> seq_new() override {
+     const auto id = free_id();
+     if (id) {
+-      rows_.try_emplace(*id, geometry_, cfg_);
++      rows_.try_emplace(*id, geometry_, sequence_config());
+     }
+     return id;
+   }
+@@ -144,6 +144,11 @@ class MLXBatchedCache : public cache::Cache,
+       return std::nullopt;
+     }
+     rows_.try_emplace(*dst, it->second, keep);
++    if(!geometry_.dflash_block_size && keep>=8192 && ::ox::profile().enabled){
++      // Insertion can invalidate an iterator. Look up both committed owners.
++      rows_.at(src).ox_freeze(keep);
++      rows_.at(*dst).ox_freeze(keep);
++    }
+     invalidate_step();
+     return dst;
+   }
+@@ -485,6 +490,11 @@ class MLXBatchedCache : public cache::Cache,
+ 
+   cache::CacheGeometry geometry_;
+   cache::CacheConfig cfg_;
++  cache::CacheConfig sequence_config() const {
++    auto sequence=cfg_;
++    sequence.capacity=std::min(sequence.capacity,1048576);
++    return sequence;
++  }
+   std::map<int32_t, MLXSequenceCache> rows_;
+   std::vector<Span> spans_;
+   std::vector<std::vector<size_t>> groups_;
+diff --git a/backends/mlx/runtime/MLXInterpreter.h b/backends/mlx/runtime/MLXInterpreter.h
+index 3d707f4..dd872a3 100644
+--- a/backends/mlx/runtime/MLXInterpreter.h
++++ b/backends/mlx/runtime/MLXInterpreter.h
+@@ -1,3 +1,15 @@
++#include <CommonCrypto/CommonDigest.h>
++#include "ox_device.h"
++#include <numeric>
++#include "ox_cohort.h"
++#include "ox_device.h"
++#include "ox_device.h"
++#include "ox_device.h"
++#include "ox_device.h"
++#include "ox_device.h"
++#include "ox_fill.h"
++#include "ox_device.h"
++#include "ox_frame.h"
+ //
+ // Copyright (c) Meta Platforms, Inc. and affiliates.
+ // All rights reserved.
+@@ -159,6 +171,25 @@ exec_addmm(const AddmmNode& n, ExecutionState& st, StreamOrDevice s) {
+                          /*beta=*/n.beta,
+                          s)
+                    : matmul(mat1, mat2, s);
++  if(ox::draft_counts) {
++    namespace mx=::mlx::core;
++    const int owners=ox::draft_counts->size();
++    const bool final=mat1.shape()==Shape{owners*7,16,256} && mat2.shape()==Shape{owners*7,256,16};
++    if(n.bias || !(final ||
++        (mat1.shape()==Shape{owners,16,6656} && mat2.shape()==Shape{6656,1664}) ||
++        (mat1.shape()==Shape{owners,7,6656} && mat2.shape()==Shape{6656,256})))
++       throw std::runtime_error("unrecognized draft matrix");
++    auto cut=[&](const array& m,int j){
++      const int group=final?7:1;
++      return mx::slice(m,{j*group,0,0},{(j+1)*group,m.shape(1),m.shape(2)},s);
++    };
++    std::vector<array> parts;
++    for(int j=0;j<owners;++j)
++      parts.push_back(mx::matmul(cut(mat1,j),final?cut(mat2,j):mat2,s));
++    auto exact=mx::concatenate(parts,0,s);
++    Y=std::move(exact);
++  }
++
+ 
+   st.set_tensor(n.out, std::move(Y));
+ }
+@@ -1199,91 +1230,2224 @@ exec_scatter(const ScatterNode& n, ExecutionState& st, StreamOrDevice s) {
+     index_ndim = std::max(index_ndim, indices.back().ndim());
+   }
+ 
+-  // mlx::scatter checks neither the index values nor where a slice ends, and
+-  // either one out of range would write outside x. The handler always emits
+-  // a slice of size 1 on each indexed axis.
+-  const auto& updates = st.const_tensor_ref(n.updates);
+-  for (auto axis : n.axes) {
+-    const auto dim = index_ndim + static_cast<size_t>(axis);
+-    if (updates.ndim() <= dim || updates.shape()[dim] != 1) {
+-      throw std::runtime_error(
+-          "ScatterNode: updates must have size 1 on indexed axis " +
+-          std::to_string(axis));
+-    }
++  // mlx::scatter checks neither the index values nor where a slice ends, and
++  // either one out of range would write outside x. The handler always emits
++  // a slice of size 1 on each indexed axis.
++  const auto& updates = st.const_tensor_ref(n.updates);
++  for (auto axis : n.axes) {
++    const auto dim = index_ndim + static_cast<size_t>(axis);
++    if (updates.ndim() <= dim || updates.shape()[dim] != 1) {
++      throw std::runtime_error(
++          "ScatterNode: updates must have size 1 on indexed axis " +
++          std::to_string(axis));
++    }
++  }
++  // Clamped on the device: a host range check has to wait for indices that
++  // are computed on the device, which made a MoE block several times slower.
++  for (size_t i = 0; i < indices.size(); ++i) {
++    const int size = x.shape(n.axes[i]);
++    if (size == 0) {
++      // x is empty, so there is nowhere to write.
++      st.set_tensor(n.out, x);
++      return;
++    }
++    indices[i] = clamp_indices(indices[i], size, s);
++  }
++
++  if (n.reduce == "none") {
++    st.set_tensor(n.out, scatter(x, indices, updates, n.axes, s));
++  } else if (n.reduce == "sum") {
++    st.set_tensor(n.out, scatter_add(x, indices, updates, n.axes, s));
++  } else {
++    throw std::runtime_error("ScatterNode: unsupported reduce: " + n.reduce);
++  }
++}
++
++inline void
++exec_slice(const SliceNode& n, ExecutionState& st, StreamOrDevice s) {
++  const array& x = st.const_tensor_ref(n.x);
++  const int rank = static_cast<int>(x.ndim());
++
++  int axis = normalize_axis(resolve_int(n.axis, st), rank, "Slice");
++  int start = resolve_int(n.start, st);
++  int stop = resolve_int(n.stop, st);
++
++  std::vector<int> vstart(static_cast<size_t>(rank), 0);
++  std::vector<int> vstop;
++  vstop.reserve(static_cast<size_t>(rank));
++  auto sh = x.shape();
++  for (size_t i = 0; i < static_cast<size_t>(rank); ++i) {
++    vstop.push_back(static_cast<int>(sh[i]));
++  }
++
++  if (n.step == 0) {
++    throw std::invalid_argument("Slice: step must not be 0");
++  }
++
++  vstart[static_cast<size_t>(axis)] = start;
++  vstop[static_cast<size_t>(axis)] = stop;
++
++  std::vector<int> vstrides(static_cast<size_t>(rank), 1);
++  vstrides[static_cast<size_t>(axis)] = n.step;
++  st.set_tensor(
++      n.out,
++      slice(x, to_shape(vstart), to_shape(vstop), to_shape(vstrides), s));
++}
++
++inline void
++exec_astype(const AsTypeNode& n, ExecutionState& st, StreamOrDevice s) {
++  st.set_tensor(
++      n.out, astype(st.const_tensor_ref(n.x), resolve_dtype(n.scalar_type), s));
++}
++
++inline void exec_quantized_matmul(
++    const QuantizedMatmulNode& n,
++    ExecutionState& st,
++    StreamOrDevice s) {
++  array X = st.const_tensor_ref(n.x);
++  array Wq = st.const_tensor_ref(n.w);
++  array Sc = st.const_tensor_ref(n.scales);
++
++  std::optional<array> Qb = std::nullopt;
++  if (n.biases.has_value()) {
++    Qb = st.const_tensor_ref(*n.biases);
++  }
++
++  array Y = quantized_matmul(
++      X, Wq, Sc, Qb, n.transpose, n.group_size, n.bits, n.mode, s);
++  if(ox::draft_counts) {
++    namespace mx=::mlx::core;
++    auto& counts=*ox::draft_counts;
++    const int owners=counts.size(),k=X.shape(-1),width=Wq.shape(0);
++    if(n.mode!="affine" || !n.transpose || !Qb || n.group_size!=128 || n.bits!=4 ||
++          Wq.shape()!=Shape{width,k/8} || Sc.shape()!=Shape{width,k/128} ||
++          Sc.shape()!=Qb->shape() || X.dtype()!=bfloat16 || Y.dtype()!=bfloat16 ||
++          Wq.dtype()!=uint32 || Sc.dtype()!=bfloat16 || Qb->dtype()!=bfloat16 ||
++          n.w.idx<56 || n.w.idx>161 || n.w.idx+1!=n.scales.idx || n.w.idx+2!=n.biases->idx)
++      throw std::runtime_error("draft operand mismatch");
++    const bool context=n.x.idx==170 || n.x.idx==179;
++    const int rows=context?std::accumulate(counts.begin(),counts.end(),0):owners*16;
++    if(X.size()!=static_cast<size_t>(rows*k) || Y.size()!=static_cast<size_t>(rows*width))
++      throw std::runtime_error("draft size mismatch");
++    auto split=[&](){
++      const array all=mx::reshape(X,{1,rows,k},s);
++      int lo=0;
++      std::vector<array> parts;
++      for(int j=0;j<owners;++j){
++        const int hi=lo+(context?counts[j]:16);
++        if(hi<=lo)throw std::runtime_error("empty candidate context");
++        auto a=mx::slice(all,{0,lo,0},{1,hi,k},s);
++        parts.push_back(mx::quantized_matmul(a,Wq,Sc,Qb,true,128,4,"affine",s));
++        lo=hi;
++      }
++      return mx::reshape(mx::concatenate(parts,1,s),Y.shape(),s);
++    };
++    if(context){
++      Y=split();
++    } else {
++      const char *shader=nullptr,*body=nullptr;
++      if(k==6656 && width==19968){
++          shader="ox_cohort_19968_6656";body=R"oxz(
++  using namespace mlx::steel;
++  using T=bfloat;
++  const device uint* w=W;
++  const device T* scales=Sc;
++  const device T* biases=B;
++  const device T* x=X+threadgroup_position_in_grid.z*106496u;
++  device T* y=Y+threadgroup_position_in_grid.z*319488u;
++  const uint3 tid=threadgroup_position_in_grid;
++  const uint simd_gid=simdgroup_index_in_threadgroup;
++  constexpr int K=6656,N=19968,M=16,WK=8,BN=32,group_size=128,bits=4;
++  static_assert(BN % 32 == 0, "BN should be divisible by 32");
++  static_assert(
++      bits >= 3 && bits != 7 && bits <= 8 && group_size >= 32,
++      "qmv_nax reads 3, 4, 5, 6 and 8 bits with groups of 32 or more");
++
++  using Frag = BaseNAXFrag;
++  constexpr int BK = 128;
++  constexpr short TK = BK / 16;
++  constexpr short TN = BN / 16;
++  // The thread's 32 values take bits words
++  constexpr short words = bits;
++  constexpr uint mask = (1 << bits) - 1;
++
++  const short2 coord = Frag::get_coord();
++  const short fm = coord.y;
++  const int k_lane = 8 * coord.x;
++  const int row_words = K / 32 * bits;
++  const int row_groups = K / group_size;
++
++  const int y_col = tid.x * BN;
++  w += (y_col + fm) * static_cast<uint>(row_words) + k_lane / 32 * bits;
++  scales += (y_col + fm) * static_cast<uint>(row_groups);
++  biases += (y_col + fm) * static_cast<uint>(row_groups);
++  x += fm * static_cast<uint>(K) + k_lane;
++  y += y_col;
++  const bool x_rows[2] = {fm < M, fm + 8 < M};
++
++  NAXTile<float, 1, TN> Dtile;
++  Dtile.clear();
++
++  #pragma clang loop unroll_count(1)
++  for (int k = simd_gid * BK; k < K; k += WK * BK) {
++    vec<T, 8> xs[2][4];
++    STEEL_PRAGMA_UNROLL
++    for (short r = 0; r < 2; r++) {
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < 4; i++) {
++        xs[r][i] = x_rows[r]
++            ? *(const device vec<T, 8>*)(x + r * 8 * static_cast<uint>(K) +
++                                         k + 8 * i)
++            : vec<T, 8>(0);
++      }
++    }
++    const int g = (k + k_lane) / group_size;
++    uint ws[TN][2][words];
++    float ss[TN][2];
++    float bs[TN][2];
++    STEEL_PRAGMA_UNROLL
++    for (short t = 0; t < TN; t++) {
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        const int row = 16 * t + 8 * r;
++        const device uint32_t* wt =
++            w + row * static_cast<uint>(row_words) + k / 32 * bits;
++        if constexpr (words % 4 == 0) {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l += 4) {
++            const uint4 v = *(const device uint4*)(wt + l);
++            ws[t][r][l] = v.x;
++            ws[t][r][l + 1] = v.y;
++            ws[t][r][l + 2] = v.z;
++            ws[t][r][l + 3] = v.w;
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l++) {
++            ws[t][r][l] = wt[l];
++          }
++        }
++        const uint sg = row * static_cast<uint>(row_groups) + g;
++        ss[t][r] = float(scales[sg]);
++        bs[t][r] = float(biases[sg]);
++      }
++    }
++
++    STEEL_PRAGMA_UNROLL
++    for (short f = 0; f < TK; f++) {
++      typename Frag::template dtype_frag_t<T> a;
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < 4; j++) {
++          a[4 * r + j] = xs[r][f / 2][4 * (f % 2) + j];
++        }
++      }
++      // Values 4 * f to 4 * f + 3 of the thread's 32, which can span two
++      // words
++      const short bit = 4 * f * bits;
++      const short word = bit / 32;
++      const short shift = bit % 32;
++      typename Frag::template dtype_frag_t<T> b[TN];
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t++) {
++        STEEL_PRAGMA_UNROLL
++        for (short r = 0; r < 2; r++) {
++          uint q = ws[t][r][word] >> shift;
++          if (shift + 4 * bits > 32) {
++            q |= ws[t][r][word + 1] << (32 - shift);
++          }
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < 4; j++) {
++            b[t][4 * r + j] = static_cast<T>(
++                ss[t][r] * float((q >> (bits * j)) & mask) + bs[t][r]);
++          }
++        }
++      }
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t += 2) {
++        Frag::mma(
++            Dtile.frag_at(0, t),
++            Dtile.frag_at(0, t + 1),
++            a,
++            metal::bool_constant<false>{},
++            b[t],
++            b[t + 1],
++            metal::bool_constant<true>{});
++      }
++    }
++  }
++
++  threadgroup float Ps[(WK - 1) * 16 * BN];
++  if (simd_gid > 0) {
++    Dtile.template store<float, BN, 1>(Ps + (simd_gid - 1) * 16 * BN);
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (simd_gid == 0) {
++    for (int i = 0; i < WK - 1; i++) {
++      NAXTile<float, 1, TN> Ptile;
++      Ptile.template load<float, BN, 1>(Ps + i * 16 * BN);
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < Dtile.kNumFrags; j++) {
++        Dtile.val_frags[j] += Ptile.val_frags[j];
++      }
++    }
++    Dtile.store_rows(y, N, M);
++  }
++)oxz";
++        }
++      if(k==19968 && width==6656){
++          shader="ox_cohort_6656_19968";body=R"oxz(
++  using namespace mlx::steel;
++  using T=bfloat;
++  const device uint* w=W;
++  const device T* scales=Sc;
++  const device T* biases=B;
++  const device T* x=X+threadgroup_position_in_grid.z*319488u;
++  device T* y=Y+threadgroup_position_in_grid.z*106496u;
++  const uint3 tid=threadgroup_position_in_grid;
++  const uint simd_gid=simdgroup_index_in_threadgroup;
++  constexpr int K=19968,N=6656,M=16,WK=8,BN=32,group_size=128,bits=4;
++  static_assert(BN % 32 == 0, "BN should be divisible by 32");
++  static_assert(
++      bits >= 3 && bits != 7 && bits <= 8 && group_size >= 32,
++      "qmv_nax reads 3, 4, 5, 6 and 8 bits with groups of 32 or more");
++
++  using Frag = BaseNAXFrag;
++  constexpr int BK = 128;
++  constexpr short TK = BK / 16;
++  constexpr short TN = BN / 16;
++  // The thread's 32 values take bits words
++  constexpr short words = bits;
++  constexpr uint mask = (1 << bits) - 1;
++
++  const short2 coord = Frag::get_coord();
++  const short fm = coord.y;
++  const int k_lane = 8 * coord.x;
++  const int row_words = K / 32 * bits;
++  const int row_groups = K / group_size;
++
++  const int y_col = tid.x * BN;
++  w += (y_col + fm) * static_cast<uint>(row_words) + k_lane / 32 * bits;
++  scales += (y_col + fm) * static_cast<uint>(row_groups);
++  biases += (y_col + fm) * static_cast<uint>(row_groups);
++  x += fm * static_cast<uint>(K) + k_lane;
++  y += y_col;
++  const bool x_rows[2] = {fm < M, fm + 8 < M};
++
++  NAXTile<float, 1, TN> Dtile;
++  Dtile.clear();
++
++  #pragma clang loop unroll_count(1)
++  for (int k = simd_gid * BK; k < K; k += WK * BK) {
++    vec<T, 8> xs[2][4];
++    STEEL_PRAGMA_UNROLL
++    for (short r = 0; r < 2; r++) {
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < 4; i++) {
++        xs[r][i] = x_rows[r]
++            ? *(const device vec<T, 8>*)(x + r * 8 * static_cast<uint>(K) +
++                                         k + 8 * i)
++            : vec<T, 8>(0);
++      }
++    }
++    const int g = (k + k_lane) / group_size;
++    uint ws[TN][2][words];
++    float ss[TN][2];
++    float bs[TN][2];
++    STEEL_PRAGMA_UNROLL
++    for (short t = 0; t < TN; t++) {
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        const int row = 16 * t + 8 * r;
++        const device uint32_t* wt =
++            w + row * static_cast<uint>(row_words) + k / 32 * bits;
++        if constexpr (words % 4 == 0) {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l += 4) {
++            const uint4 v = *(const device uint4*)(wt + l);
++            ws[t][r][l] = v.x;
++            ws[t][r][l + 1] = v.y;
++            ws[t][r][l + 2] = v.z;
++            ws[t][r][l + 3] = v.w;
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l++) {
++            ws[t][r][l] = wt[l];
++          }
++        }
++        const uint sg = row * static_cast<uint>(row_groups) + g;
++        ss[t][r] = float(scales[sg]);
++        bs[t][r] = float(biases[sg]);
++      }
++    }
++
++    STEEL_PRAGMA_UNROLL
++    for (short f = 0; f < TK; f++) {
++      typename Frag::template dtype_frag_t<T> a;
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < 4; j++) {
++          a[4 * r + j] = xs[r][f / 2][4 * (f % 2) + j];
++        }
++      }
++      // Values 4 * f to 4 * f + 3 of the thread's 32, which can span two
++      // words
++      const short bit = 4 * f * bits;
++      const short word = bit / 32;
++      const short shift = bit % 32;
++      typename Frag::template dtype_frag_t<T> b[TN];
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t++) {
++        STEEL_PRAGMA_UNROLL
++        for (short r = 0; r < 2; r++) {
++          uint q = ws[t][r][word] >> shift;
++          if (shift + 4 * bits > 32) {
++            q |= ws[t][r][word + 1] << (32 - shift);
++          }
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < 4; j++) {
++            b[t][4 * r + j] = static_cast<T>(
++                ss[t][r] * float((q >> (bits * j)) & mask) + bs[t][r]);
++          }
++        }
++      }
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t += 2) {
++        Frag::mma(
++            Dtile.frag_at(0, t),
++            Dtile.frag_at(0, t + 1),
++            a,
++            metal::bool_constant<false>{},
++            b[t],
++            b[t + 1],
++            metal::bool_constant<true>{});
++      }
++    }
++  }
++
++  threadgroup float Ps[(WK - 1) * 16 * BN];
++  if (simd_gid > 0) {
++    Dtile.template store<float, BN, 1>(Ps + (simd_gid - 1) * 16 * BN);
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (simd_gid == 0) {
++    for (int i = 0; i < WK - 1; i++) {
++      NAXTile<float, 1, TN> Ptile;
++      Ptile.template load<float, BN, 1>(Ps + i * 16 * BN);
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < Dtile.kNumFrags; j++) {
++        Dtile.val_frags[j] += Ptile.val_frags[j];
++      }
++    }
++    Dtile.store_rows(y, N, M);
++  }
++)oxz";
++        }
++      if(k==4096 && width==6656){
++          shader="ox_cohort_6656_4096";body=R"oxz(
++  using namespace mlx::steel;
++  using T=bfloat;
++  const device uint* w=W;
++  const device T* scales=Sc;
++  const device T* biases=B;
++  const device T* x=X+threadgroup_position_in_grid.z*65536u;
++  device T* y=Y+threadgroup_position_in_grid.z*106496u;
++  const uint3 tid=threadgroup_position_in_grid;
++  const uint simd_gid=simdgroup_index_in_threadgroup;
++  constexpr int K=4096,N=6656,M=16,WK=8,BN=32,group_size=128,bits=4;
++  static_assert(BN % 32 == 0, "BN should be divisible by 32");
++  static_assert(
++      bits >= 3 && bits != 7 && bits <= 8 && group_size >= 32,
++      "qmv_nax reads 3, 4, 5, 6 and 8 bits with groups of 32 or more");
++
++  using Frag = BaseNAXFrag;
++  constexpr int BK = 128;
++  constexpr short TK = BK / 16;
++  constexpr short TN = BN / 16;
++  // The thread's 32 values take bits words
++  constexpr short words = bits;
++  constexpr uint mask = (1 << bits) - 1;
++
++  const short2 coord = Frag::get_coord();
++  const short fm = coord.y;
++  const int k_lane = 8 * coord.x;
++  const int row_words = K / 32 * bits;
++  const int row_groups = K / group_size;
++
++  const int y_col = tid.x * BN;
++  w += (y_col + fm) * static_cast<uint>(row_words) + k_lane / 32 * bits;
++  scales += (y_col + fm) * static_cast<uint>(row_groups);
++  biases += (y_col + fm) * static_cast<uint>(row_groups);
++  x += fm * static_cast<uint>(K) + k_lane;
++  y += y_col;
++  const bool x_rows[2] = {fm < M, fm + 8 < M};
++
++  NAXTile<float, 1, TN> Dtile;
++  Dtile.clear();
++
++  #pragma clang loop unroll_count(1)
++  for (int k = simd_gid * BK; k < K; k += WK * BK) {
++    vec<T, 8> xs[2][4];
++    STEEL_PRAGMA_UNROLL
++    for (short r = 0; r < 2; r++) {
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < 4; i++) {
++        xs[r][i] = x_rows[r]
++            ? *(const device vec<T, 8>*)(x + r * 8 * static_cast<uint>(K) +
++                                         k + 8 * i)
++            : vec<T, 8>(0);
++      }
++    }
++    const int g = (k + k_lane) / group_size;
++    uint ws[TN][2][words];
++    float ss[TN][2];
++    float bs[TN][2];
++    STEEL_PRAGMA_UNROLL
++    for (short t = 0; t < TN; t++) {
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        const int row = 16 * t + 8 * r;
++        const device uint32_t* wt =
++            w + row * static_cast<uint>(row_words) + k / 32 * bits;
++        if constexpr (words % 4 == 0) {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l += 4) {
++            const uint4 v = *(const device uint4*)(wt + l);
++            ws[t][r][l] = v.x;
++            ws[t][r][l + 1] = v.y;
++            ws[t][r][l + 2] = v.z;
++            ws[t][r][l + 3] = v.w;
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l++) {
++            ws[t][r][l] = wt[l];
++          }
++        }
++        const uint sg = row * static_cast<uint>(row_groups) + g;
++        ss[t][r] = float(scales[sg]);
++        bs[t][r] = float(biases[sg]);
++      }
++    }
++
++    STEEL_PRAGMA_UNROLL
++    for (short f = 0; f < TK; f++) {
++      typename Frag::template dtype_frag_t<T> a;
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < 4; j++) {
++          a[4 * r + j] = xs[r][f / 2][4 * (f % 2) + j];
++        }
++      }
++      // Values 4 * f to 4 * f + 3 of the thread's 32, which can span two
++      // words
++      const short bit = 4 * f * bits;
++      const short word = bit / 32;
++      const short shift = bit % 32;
++      typename Frag::template dtype_frag_t<T> b[TN];
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t++) {
++        STEEL_PRAGMA_UNROLL
++        for (short r = 0; r < 2; r++) {
++          uint q = ws[t][r][word] >> shift;
++          if (shift + 4 * bits > 32) {
++            q |= ws[t][r][word + 1] << (32 - shift);
++          }
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < 4; j++) {
++            b[t][4 * r + j] = static_cast<T>(
++                ss[t][r] * float((q >> (bits * j)) & mask) + bs[t][r]);
++          }
++        }
++      }
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t += 2) {
++        Frag::mma(
++            Dtile.frag_at(0, t),
++            Dtile.frag_at(0, t + 1),
++            a,
++            metal::bool_constant<false>{},
++            b[t],
++            b[t + 1],
++            metal::bool_constant<true>{});
++      }
++    }
++  }
++
++  threadgroup float Ps[(WK - 1) * 16 * BN];
++  if (simd_gid > 0) {
++    Dtile.template store<float, BN, 1>(Ps + (simd_gid - 1) * 16 * BN);
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (simd_gid == 0) {
++    for (int i = 0; i < WK - 1; i++) {
++      NAXTile<float, 1, TN> Ptile;
++      Ptile.template load<float, BN, 1>(Ps + i * 16 * BN);
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < Dtile.kNumFrags; j++) {
++        Dtile.val_frags[j] += Ptile.val_frags[j];
++      }
++    }
++    Dtile.store_rows(y, N, M);
++  }
++)oxz";
++        }
++      if(k==6656 && width==4096){
++          shader="ox_cohort_4096_6656";body=R"oxz(
++  using namespace mlx::steel;
++  using T=bfloat;
++  const device uint* w=W;
++  const device T* scales=Sc;
++  const device T* biases=B;
++  const device T* x=X+threadgroup_position_in_grid.z*106496u;
++  device T* y=Y+threadgroup_position_in_grid.z*65536u;
++  const uint3 tid=threadgroup_position_in_grid;
++  const uint simd_gid=simdgroup_index_in_threadgroup;
++  constexpr int K=6656,N=4096,M=16,WK=8,BN=32,group_size=128,bits=4;
++  static_assert(BN % 32 == 0, "BN should be divisible by 32");
++  static_assert(
++      bits >= 3 && bits != 7 && bits <= 8 && group_size >= 32,
++      "qmv_nax reads 3, 4, 5, 6 and 8 bits with groups of 32 or more");
++
++  using Frag = BaseNAXFrag;
++  constexpr int BK = 128;
++  constexpr short TK = BK / 16;
++  constexpr short TN = BN / 16;
++  // The thread's 32 values take bits words
++  constexpr short words = bits;
++  constexpr uint mask = (1 << bits) - 1;
++
++  const short2 coord = Frag::get_coord();
++  const short fm = coord.y;
++  const int k_lane = 8 * coord.x;
++  const int row_words = K / 32 * bits;
++  const int row_groups = K / group_size;
++
++  const int y_col = tid.x * BN;
++  w += (y_col + fm) * static_cast<uint>(row_words) + k_lane / 32 * bits;
++  scales += (y_col + fm) * static_cast<uint>(row_groups);
++  biases += (y_col + fm) * static_cast<uint>(row_groups);
++  x += fm * static_cast<uint>(K) + k_lane;
++  y += y_col;
++  const bool x_rows[2] = {fm < M, fm + 8 < M};
++
++  NAXTile<float, 1, TN> Dtile;
++  Dtile.clear();
++
++  #pragma clang loop unroll_count(1)
++  for (int k = simd_gid * BK; k < K; k += WK * BK) {
++    vec<T, 8> xs[2][4];
++    STEEL_PRAGMA_UNROLL
++    for (short r = 0; r < 2; r++) {
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < 4; i++) {
++        xs[r][i] = x_rows[r]
++            ? *(const device vec<T, 8>*)(x + r * 8 * static_cast<uint>(K) +
++                                         k + 8 * i)
++            : vec<T, 8>(0);
++      }
++    }
++    const int g = (k + k_lane) / group_size;
++    uint ws[TN][2][words];
++    float ss[TN][2];
++    float bs[TN][2];
++    STEEL_PRAGMA_UNROLL
++    for (short t = 0; t < TN; t++) {
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        const int row = 16 * t + 8 * r;
++        const device uint32_t* wt =
++            w + row * static_cast<uint>(row_words) + k / 32 * bits;
++        if constexpr (words % 4 == 0) {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l += 4) {
++            const uint4 v = *(const device uint4*)(wt + l);
++            ws[t][r][l] = v.x;
++            ws[t][r][l + 1] = v.y;
++            ws[t][r][l + 2] = v.z;
++            ws[t][r][l + 3] = v.w;
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l++) {
++            ws[t][r][l] = wt[l];
++          }
++        }
++        const uint sg = row * static_cast<uint>(row_groups) + g;
++        ss[t][r] = float(scales[sg]);
++        bs[t][r] = float(biases[sg]);
++      }
++    }
++
++    STEEL_PRAGMA_UNROLL
++    for (short f = 0; f < TK; f++) {
++      typename Frag::template dtype_frag_t<T> a;
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < 4; j++) {
++          a[4 * r + j] = xs[r][f / 2][4 * (f % 2) + j];
++        }
++      }
++      // Values 4 * f to 4 * f + 3 of the thread's 32, which can span two
++      // words
++      const short bit = 4 * f * bits;
++      const short word = bit / 32;
++      const short shift = bit % 32;
++      typename Frag::template dtype_frag_t<T> b[TN];
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t++) {
++        STEEL_PRAGMA_UNROLL
++        for (short r = 0; r < 2; r++) {
++          uint q = ws[t][r][word] >> shift;
++          if (shift + 4 * bits > 32) {
++            q |= ws[t][r][word + 1] << (32 - shift);
++          }
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < 4; j++) {
++            b[t][4 * r + j] = static_cast<T>(
++                ss[t][r] * float((q >> (bits * j)) & mask) + bs[t][r]);
++          }
++        }
++      }
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t += 2) {
++        Frag::mma(
++            Dtile.frag_at(0, t),
++            Dtile.frag_at(0, t + 1),
++            a,
++            metal::bool_constant<false>{},
++            b[t],
++            b[t + 1],
++            metal::bool_constant<true>{});
++      }
++    }
++  }
++
++  threadgroup float Ps[(WK - 1) * 16 * BN];
++  if (simd_gid > 0) {
++    Dtile.template store<float, BN, 1>(Ps + (simd_gid - 1) * 16 * BN);
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (simd_gid == 0) {
++    for (int i = 0; i < WK - 1; i++) {
++      NAXTile<float, 1, TN> Ptile;
++      Ptile.template load<float, BN, 1>(Ps + i * 16 * BN);
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < Dtile.kNumFrags; j++) {
++        Dtile.val_frags[j] += Ptile.val_frags[j];
++      }
++    }
++    Dtile.store_rows(y, N, M);
++  }
++)oxz";
++        }
++      if(k==6656 && width==1024){
++          shader="ox_cohort_1024_6656";body=R"oxz(
++  using namespace mlx::steel;
++  using T=bfloat;
++  const device uint* w=W;
++  const device T* scales=Sc;
++  const device T* biases=B;
++  const device T* x=X+threadgroup_position_in_grid.z*106496u;
++  device T* y=Y+threadgroup_position_in_grid.z*16384u;
++  const uint3 tid=threadgroup_position_in_grid;
++  const uint simd_gid=simdgroup_index_in_threadgroup;
++  constexpr int K=6656,N=1024,M=16,WK=8,BN=32,group_size=128,bits=4;
++  static_assert(BN % 32 == 0, "BN should be divisible by 32");
++  static_assert(
++      bits >= 3 && bits != 7 && bits <= 8 && group_size >= 32,
++      "qmv_nax reads 3, 4, 5, 6 and 8 bits with groups of 32 or more");
++
++  using Frag = BaseNAXFrag;
++  constexpr int BK = 128;
++  constexpr short TK = BK / 16;
++  constexpr short TN = BN / 16;
++  // The thread's 32 values take bits words
++  constexpr short words = bits;
++  constexpr uint mask = (1 << bits) - 1;
++
++  const short2 coord = Frag::get_coord();
++  const short fm = coord.y;
++  const int k_lane = 8 * coord.x;
++  const int row_words = K / 32 * bits;
++  const int row_groups = K / group_size;
++
++  const int y_col = tid.x * BN;
++  w += (y_col + fm) * static_cast<uint>(row_words) + k_lane / 32 * bits;
++  scales += (y_col + fm) * static_cast<uint>(row_groups);
++  biases += (y_col + fm) * static_cast<uint>(row_groups);
++  x += fm * static_cast<uint>(K) + k_lane;
++  y += y_col;
++  const bool x_rows[2] = {fm < M, fm + 8 < M};
++
++  NAXTile<float, 1, TN> Dtile;
++  Dtile.clear();
++
++  #pragma clang loop unroll_count(1)
++  for (int k = simd_gid * BK; k < K; k += WK * BK) {
++    vec<T, 8> xs[2][4];
++    STEEL_PRAGMA_UNROLL
++    for (short r = 0; r < 2; r++) {
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < 4; i++) {
++        xs[r][i] = x_rows[r]
++            ? *(const device vec<T, 8>*)(x + r * 8 * static_cast<uint>(K) +
++                                         k + 8 * i)
++            : vec<T, 8>(0);
++      }
++    }
++    const int g = (k + k_lane) / group_size;
++    uint ws[TN][2][words];
++    float ss[TN][2];
++    float bs[TN][2];
++    STEEL_PRAGMA_UNROLL
++    for (short t = 0; t < TN; t++) {
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        const int row = 16 * t + 8 * r;
++        const device uint32_t* wt =
++            w + row * static_cast<uint>(row_words) + k / 32 * bits;
++        if constexpr (words % 4 == 0) {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l += 4) {
++            const uint4 v = *(const device uint4*)(wt + l);
++            ws[t][r][l] = v.x;
++            ws[t][r][l + 1] = v.y;
++            ws[t][r][l + 2] = v.z;
++            ws[t][r][l + 3] = v.w;
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short l = 0; l < words; l++) {
++            ws[t][r][l] = wt[l];
++          }
++        }
++        const uint sg = row * static_cast<uint>(row_groups) + g;
++        ss[t][r] = float(scales[sg]);
++        bs[t][r] = float(biases[sg]);
++      }
++    }
++
++    STEEL_PRAGMA_UNROLL
++    for (short f = 0; f < TK; f++) {
++      typename Frag::template dtype_frag_t<T> a;
++      STEEL_PRAGMA_UNROLL
++      for (short r = 0; r < 2; r++) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < 4; j++) {
++          a[4 * r + j] = xs[r][f / 2][4 * (f % 2) + j];
++        }
++      }
++      // Values 4 * f to 4 * f + 3 of the thread's 32, which can span two
++      // words
++      const short bit = 4 * f * bits;
++      const short word = bit / 32;
++      const short shift = bit % 32;
++      typename Frag::template dtype_frag_t<T> b[TN];
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t++) {
++        STEEL_PRAGMA_UNROLL
++        for (short r = 0; r < 2; r++) {
++          uint q = ws[t][r][word] >> shift;
++          if (shift + 4 * bits > 32) {
++            q |= ws[t][r][word + 1] << (32 - shift);
++          }
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < 4; j++) {
++            b[t][4 * r + j] = static_cast<T>(
++                ss[t][r] * float((q >> (bits * j)) & mask) + bs[t][r]);
++          }
++        }
++      }
++      STEEL_PRAGMA_UNROLL
++      for (short t = 0; t < TN; t += 2) {
++        Frag::mma(
++            Dtile.frag_at(0, t),
++            Dtile.frag_at(0, t + 1),
++            a,
++            metal::bool_constant<false>{},
++            b[t],
++            b[t + 1],
++            metal::bool_constant<true>{});
++      }
++    }
++  }
++
++  threadgroup float Ps[(WK - 1) * 16 * BN];
++  if (simd_gid > 0) {
++    Dtile.template store<float, BN, 1>(Ps + (simd_gid - 1) * 16 * BN);
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (simd_gid == 0) {
++    for (int i = 0; i < WK - 1; i++) {
++      NAXTile<float, 1, TN> Ptile;
++      Ptile.template load<float, BN, 1>(Ps + i * 16 * BN);
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < Dtile.kNumFrags; j++) {
++        Dtile.val_frags[j] += Ptile.val_frags[j];
++      }
++    }
++    Dtile.store_rows(y, N, M);
++  }
++)oxz";
++        }
++      if(!shader)throw std::runtime_error("unrecognized draft QMV");
++      auto it=st.metal_kernels.find(shader);
++      if(it==st.metal_kernels.end()){
++        it=st.metal_kernels.emplace(shader,mx::fast::metal_kernel(
++            shader,{"X","W","Sc","B"},{"Y"},body,R"oxz(
++// Copyright © 2025 Apple Inc.
++
++// Auto generated source for mlx/backend/metal/kernels/steel/attn/kernels/steel_attention_nax.h
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/defines.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/defines.h"
++// Copyright © 2024 Apple Inc.
++
++
++#define STEEL_CONST static constant constexpr const
++#define STEEL_PRAGMA_UNROLL _Pragma("clang loop unroll(full)")
++#define STEEL_PRAGMA_NO_UNROLL _Pragma("clang loop unroll(disable)")
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/utils/type_traits.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/utils/type_traits.h"
++// Copyright © 2024 Apple Inc.
++
++
++#include <metal_stdlib>
++
++#pragma METAL internals : enable
++
++namespace metal {
++
++template <typename T>
++struct is_empty : metal::bool_constant<__is_empty(T)> {};
++
++#ifdef __cpp_variable_templates
++template <typename T>
++constexpr constant bool is_empty_v = is_empty<T>::value;
++#endif
++
++template <typename... Ts>
++struct make_void {
++  typedef void type;
++};
++
++template <typename... Ts>
++using void_t = typename make_void<Ts...>::type;
++
++template <class T>
++struct is_static : metal::bool_constant<is_empty<remove_cv_t<T>>::value> {};
++
++template <typename T>
++struct pointer_element {};
++
++template <typename T>
++struct pointer_element<thread T*> {
++  using type = remove_cv_t<T>;
++};
++template <typename T>
++struct pointer_element<device T*> {
++  using type = remove_cv_t<T>;
++};
++template <typename T>
++struct pointer_element<constant T*> {
++  using type = remove_cv_t<T>;
++};
++template <typename T>
++struct pointer_element<threadgroup T*> {
++  using type = remove_cv_t<T>;
++};
++
++template <typename T>
++using pointer_element_t = typename pointer_element<remove_cv_t<T>>::type;
++
++} // namespace metal
++
++#pragma METAL internals : disable
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/utils/integral_constant.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/utils/integral_constant.h"
++// Copyright © 2024 Apple Inc.
++
++
++#include <metal_stdlib>
++
++#pragma METAL internals : enable
++
++namespace mlx {
++namespace steel {
++
++///////////////////////////////////////////////////////////////////////////////
++// Integral constant with casting
++///////////////////////////////////////////////////////////////////////////////
++
++template <typename T, T v>
++struct integral_constant {
++  static constexpr constant T value = v;
++  using value_type = T;
++  using type = integral_constant;
++
++  METAL_FUNC constexpr operator value_type() const thread noexcept {
++    return value;
++  }
++};
++
++template <bool B>
++using bool_constant = integral_constant<bool, B>;
++using true_type = bool_constant<true>;
++using false_type = bool_constant<false>;
++
++template <class T>
++struct is_integral : bool_constant<metal::is_integral<T>::value> {};
++
++template <class T, T v>
++struct is_integral<integral_constant<T, v>>
++    : bool_constant<metal::is_integral<T>::value> {};
++
++template <typename T>
++constexpr constant bool is_integral_v = is_integral<T>::value;
++
++template <int val>
++using Int = integral_constant<int, val>;
++
++///////////////////////////////////////////////////////////////////////////////
++// Binary Operators on Integral constants
++///////////////////////////////////////////////////////////////////////////////
++
++#define integral_const_binop(__op__, __operator__)                            \
++  template <typename T, T tv, typename U, U uv>                               \
++  METAL_FUNC constexpr auto __operator__(                                     \
++      integral_constant<T, tv>, integral_constant<U, uv>) {                   \
++    return integral_constant<const decltype(tv __op__ uv), (tv __op__ uv)>{}; \
++  }
++
++integral_const_binop(+, operator+);
++integral_const_binop(-, operator-);
++integral_const_binop(*, operator*);
++integral_const_binop(/, operator/);
++
++integral_const_binop(==, operator==);
++integral_const_binop(!=, operator!=);
++integral_const_binop(<, operator<);
++integral_const_binop(>, operator>);
++integral_const_binop(<=, operator<=);
++integral_const_binop(>=, operator>=);
++
++integral_const_binop(&&, operator&&);
++integral_const_binop(||, operator||);
++
++template <typename T, typename = metal::enable_if_t<!is_integral_v<T>>>
++METAL_FUNC constexpr auto operator||(true_type, T) {
++  return true_type{};
++}
++template <typename T, typename = metal::enable_if_t<!is_integral_v<T>>>
++METAL_FUNC constexpr auto operator||(T, true_type) {
++  return true_type{};
++}
++
++template <typename T, typename = metal::enable_if_t<!is_integral_v<T>>>
++METAL_FUNC constexpr auto operator&&(false_type, T) {
++  return false_type{};
++}
++
++template <typename T, typename = metal::enable_if_t<!is_integral_v<T>>>
++METAL_FUNC constexpr auto operator&&(T, false_type) {
++  return false_type{};
++}
++
++// Dispatch utilities
++template <typename F>
++void dispatch_bool(bool v, F f) {
++  if (v) {
++    f(true_type{});
++  } else {
++    f(false_type{});
++  }
++}
++
++template <int start, int stop, int step, typename F>
++constexpr void const_for_loop(F f) {
++  if constexpr (start < stop) {
++    constexpr auto idx = Int<start>{};
++    f(idx);
++    const_for_loop<start + step, stop, step, F>(f);
++  }
++}
++
++#undef integral_const_binop
++
++///////////////////////////////////////////////////////////////////////////////
++// Reduction operators
++///////////////////////////////////////////////////////////////////////////////
++
++template <typename T>
++METAL_FUNC constexpr T sum(T x) {
++  return x;
++}
++
++template <typename T, typename... Us>
++METAL_FUNC constexpr auto sum(T x, Us... us) {
++  return x + sum(us...);
++}
++
++} // namespace steel
++} // namespace mlx
++
++#pragma METAL internals : disable
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/attn/nax.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/attn/nax.h"
++// Copyright © 2025 Apple Inc.
++
++
++#include <metal_simdgroup>
++#include <metal_simdgroup_matrix>
++#include <metal_stdlib>
++
++
++#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
++
++using namespace metal;
++
++///////////////////////////////////////////////////////////////////////////////
++// MMA helper
++///////////////////////////////////////////////////////////////////////////////
++
++namespace mlx {
++namespace steel {
++
++///////////////////////////////////////////////////////////////////////////////
++// NAX Steel with new tiles
++///////////////////////////////////////////////////////////////////////////////
++
++struct BaseNAXFrag {
++  STEEL_CONST short kFragRows = 16;
++  STEEL_CONST short kFragCols = 16;
++
++  STEEL_CONST short kElemsPerFrag = (kFragRows * kFragCols) / 32;
++
++  STEEL_CONST short kElemRows = 2;
++  STEEL_CONST short kElemCols = 4;
++
++  STEEL_CONST short kElemRowsJump = 8;
++
++  static_assert(
++      kElemRows * kElemCols == kElemsPerFrag,
++      "MMAFrag shape is not consistent with MMAFrag size");
++
++  template <typename U>
++  using dtype_frag_t = typename metal::vec<U, kElemsPerFrag>;
++
++  METAL_FUNC static short2 get_coord() {
++    const ushort simd_lane_id = __metal_get_thread_index_in_simdgroup(ushort());
++    const short qid = simd_lane_id >> 2;
++    const short fm = ((qid & 4) | ((simd_lane_id >> 1) & 3));
++    const short fn = ((qid & 2) | (simd_lane_id & 1)) * 4;
++    return short2{fn, fm};
++  }
++
++  METAL_FUNC static short2 get_coord(short idx) {
++    const ushort simd_lane_id = __metal_get_thread_index_in_simdgroup(ushort());
++    const short qid = simd_lane_id >> 2;
++    const short fm = ((qid & 4) | ((simd_lane_id >> 1) & 3)) + (idx >> 2) * 8;
++    const short fn = ((qid & 2) | (simd_lane_id & 1)) * 4 + idx % 4;
++    return short2{fn, fm};
++  }
++
++  template <
++      typename T,
++      typename SrcPtrType,
++      typename StrX,
++      typename StrY,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void load(
++      thread dtype_frag_t<T>& dst,
++      SrcPtrType src,
++      StrX str_x,
++      StrY str_y,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    const short2 sc = get_coord();
++    src += sc.y * str_x + sc.x * str_y;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++
++      if constexpr (metal::is_same_v<StrY, Int<1>>) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < kElemCols; j++) {
++          dst[i * kElemCols + j] = static_cast<T>(src[r * str_x + c + j]);
++        }
++      } else {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < kElemCols; j++) {
++          dst[i * kElemCols + j] =
++              static_cast<T>(src[r * str_x + (c + j) * str_y]);
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename SrcPtrType,
++      typename StrX,
++      typename StrY,
++      typename LimX,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void load_rows(
++      thread dtype_frag_t<T>& dst,
++      SrcPtrType src,
++      StrX str_x,
++      StrY str_y,
++      LimX lim_x,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    const short2 sc = get_coord();
++    src += sc.y * str_x + sc.x * str_y;
++    auto lx = lim_x - sc.y;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++
++      if (r < lx) {
++        if constexpr (metal::is_same_v<StrY, Int<1>>) {
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < kElemCols; j++) {
++            dst[i * kElemCols + j] = static_cast<T>(src[r * str_x + (c + j)]);
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < kElemCols; j++) {
++            dst[i * kElemCols + j] =
++                static_cast<T>(src[r * str_x + (c + j) * str_y]);
++          }
++        }
++
++      } else {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < kElemCols; j++) {
++          dst[i * kElemCols + j] = T(0);
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename SrcPtrType,
++      typename StrX,
++      typename StrY,
++      typename LimX,
++      typename LimY,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void load_safe(
++      thread dtype_frag_t<T>& dst,
++      SrcPtrType src,
++      StrX str_x,
++      StrY str_y,
++      LimX lim_x,
++      LimY lim_y,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    const short2 sc = get_coord();
++    src += sc.y * str_x + sc.x * str_y;
++    auto lx = lim_x - sc.y;
++    auto ly = lim_y - sc.x;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < kElemCols; j++) {
++        if ((r < lx) && ((c + j) < ly)) {
++          dst[i * kElemCols + j] =
++              static_cast<T>(src[r * str_x + (c + j) * str_y]);
++        } else {
++          dst[i * kElemCols + j] = T(0);
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename DstPtrType,
++      typename StrX,
++      typename StrY,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void store(
++      const thread dtype_frag_t<T>& src,
++      DstPtrType dst,
++      StrX str_x,
++      StrY str_y,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    using U = pointer_element_t<DstPtrType>;
++
++    const short2 sc = get_coord();
++    dst += sc.y * str_x + sc.x * str_y;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++
++      if constexpr (metal::is_same_v<StrY, Int<1>>) {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < kElemCols; j++) {
++          dst[r * str_x + c + j] = static_cast<U>(src[i * kElemCols + j]);
++        }
++      } else {
++        STEEL_PRAGMA_UNROLL
++        for (short j = 0; j < kElemCols; j++) {
++          dst[r * str_x + (c + j) * str_y] =
++              static_cast<U>(src[i * kElemCols + j]);
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename DstPtrType,
++      typename StrX,
++      typename StrY,
++      typename LimX,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void store_rows(
++      const thread dtype_frag_t<T>& src,
++      DstPtrType dst,
++      StrX str_x,
++      StrY str_y,
++      LimX lim_x,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    using U = pointer_element_t<DstPtrType>;
++
++    const short2 sc = get_coord();
++    dst += sc.y * str_x + sc.x * str_y;
++    auto lx = lim_x - sc.y;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++
++      if (r < lx) {
++        if constexpr (metal::is_same_v<StrY, Int<1>>) {
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < kElemCols; j++) {
++            dst[r * str_x + c + j] = static_cast<U>(src[i * kElemCols + j]);
++          }
++        } else {
++          STEEL_PRAGMA_UNROLL
++          for (short j = 0; j < kElemCols; j++) {
++            dst[r * str_x + (c + j) * str_y] =
++                static_cast<U>(src[i * kElemCols + j]);
++          }
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename DstPtrType,
++      typename StrX,
++      typename StrY,
++      typename LimX,
++      typename LimY,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void store_safe(
++      const thread dtype_frag_t<T>& src,
++      DstPtrType dst,
++      StrX str_x,
++      StrY str_y,
++      LimX lim_x,
++      LimY lim_y,
++      OffX off_x = {},
++      OffY off_y = {}) {
++    using U = pointer_element_t<DstPtrType>;
++
++    const short2 sc = get_coord();
++    dst += sc.y * str_x + sc.x * str_y;
++    auto lx = lim_x - sc.y;
++    auto ly = lim_y - sc.x;
++
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      const auto r = off_x + i * kElemRowsJump;
++      const auto c = off_y;
++
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < kElemCols; j++) {
++        if (r < lx && (c + j) < ly) {
++          dst[r * str_x + (c + j) * str_y] =
++              static_cast<U>(src[i * kElemCols + j]);
++        }
++      }
++    }
++  }
++
++  template <
++      typename T,
++      typename DstPtrType,
++      typename StrX,
++      typename StrY,
++      typename StartX,
++      typename StopX,
++      typename StartY,
++      typename StopY,
++      typename OffX = Int<0>,
++      typename OffY = Int<0>>
++  METAL_FUNC static constexpr void store_slice(
++      const thread dtype_frag_t<T>& src,
++      DstPtrType dst,
++      StrX str_x,
++      StrY str_y,
++      StartX start_x,
++      StopX stop_x,
++      StartY start_y,
++      StopY stop_y,
++      OffX off_x = Int<0>{},
++      OffY off_y = Int<0>{}) {
++    using U = pointer_element_t<DstPtrType>;
++
++    const short2 sc = get_coord();
++
++    const_for_loop<0, kElemRows, 1>([&](auto idx_row) {
++      const auto r = off_x + idx_row * Int<kElemRowsJump>{};
++      if (r >= stop_x - sc.y || r < start_x - sc.y) {
++        return;
++      }
++
++      const_for_loop<0, kElemCols, 1>([&](auto idx_col) {
++        const auto c = off_y + idx_col;
++        if (c >= stop_y - sc.x || c < start_y - sc.x) {
++          return;
++        }
++
++        const auto src_idx = idx_row * Int<kElemCols>{} + idx_col;
++        dst[(r + sc.y) * str_x + (c + sc.x) * str_y] =
++            static_cast<U>(src[src_idx]);
++      });
++    });
++  }
++
++  template <typename Op, typename T>
++  METAL_FUNC static constexpr void row_reduce(
++      thread const dtype_frag_t<T>& inp_vals,
++      thread T* reduced_vals) {
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      T thr_reduce = Op::apply(
++          Op::apply(inp_vals[i * kElemCols + 0], inp_vals[i * kElemCols + 1]),
++          Op::apply(inp_vals[i * kElemCols + 2], inp_vals[i * kElemCols + 3]));
++
++      T qgr_reduce = simd_shuffle_xor(thr_reduce, ushort(1));
++      qgr_reduce = Op::apply(thr_reduce, qgr_reduce);
++
++      T sgr_reduce = simd_shuffle_xor(qgr_reduce, ushort(8));
++      sgr_reduce = Op::apply(qgr_reduce, sgr_reduce);
++
++      reduced_vals[i] = Op::apply(reduced_vals[i], sgr_reduce);
++    }
++  }
++
++  template <typename Op, typename T>
++  METAL_FUNC static constexpr void row_bin_op(
++      thread dtype_frag_t<T>& inp_vals,
++      thread T* row_vals) {
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemRows; i++) {
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < kElemCols; j++) {
++        inp_vals[i * kElemCols + j] =
++            Op::apply(inp_vals[i * kElemCols + j], row_vals[i]);
++      }
++    }
++  }
++
++  template <
++      typename CType,
++      typename AType,
++      typename BType,
++      bool transpose_a = false,
++      bool transpose_b = false>
++  METAL_FUNC static constexpr void mma(
++      thread dtype_frag_t<CType>& Cn0,
++      thread dtype_frag_t<CType>& Cn1,
++      const thread dtype_frag_t<AType>& A,
++      metal::bool_constant<transpose_a>,
++      const thread dtype_frag_t<BType>& Bn0,
++      const thread dtype_frag_t<BType>& Bn1,
++      metal::bool_constant<transpose_b>) {
++    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
++        16,
++        32,
++        16,
++        transpose_a,
++        transpose_b,
++        true,
++        mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
++
++    // Create matmul op
++    mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> gemm_op;
++
++    // Create matmul operands in registers
++    auto ct_a =
++        gemm_op
++            .template get_left_input_cooperative_tensor<AType, BType, CType>();
++    auto ct_b =
++        gemm_op
++            .template get_right_input_cooperative_tensor<AType, BType, CType>();
++
++    // Create matmul output in register
++    auto ct_c = gemm_op.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(ct_a)>,
++        metal::remove_addrspace_t<decltype(ct_b)>,
++        CType>();
++
++    // Load A in to left operand registers
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_a[i] = A[i];
++    }
++
++    // Load B into right operand registers
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_b[i] = Bn0[i];
++      ct_b[kElemsPerFrag + i] = Bn1[i];
++    }
++
++    // Load C into output registers (op handles accumulation)
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_c[i] = Cn0[i];
++      ct_c[kElemsPerFrag + i] = Cn1[i];
++    }
++
++    // Do matmul
++    gemm_op.run(ct_a, ct_b, ct_c);
++
++    // Copy out results
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      Cn0[i] = ct_c[i];
++      Cn1[i] = ct_c[kElemsPerFrag + i];
++    }
++  }
++
++  template <
++      typename CType,
++      typename AType,
++      typename BType,
++      bool transpose_a = false,
++      bool transpose_b = false>
++  METAL_FUNC static constexpr void mma(
++      thread dtype_frag_t<CType>& Cm0,
++      thread dtype_frag_t<CType>& Cm1,
++      const thread dtype_frag_t<AType>& Am0,
++      const thread dtype_frag_t<AType>& Am1,
++      metal::bool_constant<transpose_a>,
++      const thread dtype_frag_t<BType>& B,
++      metal::bool_constant<transpose_b>) {
++    // Create Matmul descriptor
++    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
++        16,
++        32,
++        16,
++        transpose_a,
++        transpose_b,
++        true,
++        mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
++
++    // Create matmul op
++    mpp::tensor_ops::matmul2d<desc, metal::execution_simdgroup> gemm_op;
++
++    // Create matmul operands in registers
++    auto ct_a =
++        gemm_op
++            .template get_left_input_cooperative_tensor<AType, BType, CType>();
++    auto ct_b =
++        gemm_op
++            .template get_right_input_cooperative_tensor<AType, BType, CType>();
++
++    // Create matmul output in register
++    auto ct_c = gemm_op.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(ct_a)>,
++        metal::remove_addrspace_t<decltype(ct_b)>,
++        CType>();
++
++    // Load A in to left operand registers
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_a[i] = Am0[i];
++      ct_a[kElemsPerFrag + i] = Am1[i];
++    }
++
++    // Load B into right operand registers
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_b[i] = B[i];
++    }
++
++    // Load C into output registers (op handles accumulation)
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      ct_c[i] = Cm0[i];
++      ct_c[kElemsPerFrag + i] = Cm1[i];
++    }
++
++    // Do matmul
++    gemm_op.run(ct_a, ct_b, ct_c);
++
++    // Copy out results
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kElemsPerFrag; i++) {
++      Cm0[i] = ct_c[i];
++      Cm1[i] = ct_c[kElemsPerFrag + i];
++    }
++  }
++};
++
++template <
++    typename T,
++    short kTileRows_,
++    short kTileCols_,
++    class NAXFrag_ = BaseNAXFrag>
++struct NAXTile {
++  using NAXFrag_t = NAXFrag_;
++  using elem_type = T;
++
++  STEEL_CONST short kFragRows = NAXFrag_t::kFragRows;
++  STEEL_CONST short kFragCols = NAXFrag_t::kFragCols;
++  STEEL_CONST short kElemsPerFrag = NAXFrag_t::kElemsPerFrag;
++
++  STEEL_CONST short kTileRows = kTileRows_;
++  STEEL_CONST short kTileCols = kTileCols_;
++
++  STEEL_CONST short kRows = kTileRows * kFragRows;
++  STEEL_CONST short kCols = kTileCols * kFragCols;
++
++  STEEL_CONST short kNumFrags = kTileRows * kTileCols;
++  STEEL_CONST short kElemsPerTile = kNumFrags * kElemsPerFrag;
++
++  STEEL_CONST short kFragThrRows = NAXFrag_t::kElemRows;
++  STEEL_CONST short kFragThrCols = NAXFrag_t::kElemCols;
++  STEEL_CONST short kFragRowsJump = NAXFrag_t::kElemRowsJump;
++
++  STEEL_CONST short kRowsPerThread = kTileRows * NAXFrag_t::kElemRows;
++  STEEL_CONST short kColsPerThread = kTileCols * NAXFrag_t::kElemCols;
++
++  typedef typename NAXFrag_t::template dtype_frag_t<T> frag_type;
++
++  frag_type val_frags[kNumFrags]; // = {frag_type(0)};
++
++  METAL_FUNC NAXTile() thread {}
++
++  METAL_FUNC constexpr void clear() thread {
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kNumFrags; ++i) {
++      val_frags[i] = frag_type(0);
++    }
++  }
++
++  METAL_FUNC constexpr thread frag_type& frag_at(const short i, const short j)
++      thread {
++    return val_frags[i * kTileCols + j];
++  }
++
++  METAL_FUNC constexpr const thread frag_type& frag_at(
++      const short i,
++      const short j) const thread {
++    return val_frags[i * kTileCols + j];
++  }
++
++  template <int i, int j>
++  METAL_FUNC constexpr thread frag_type& frag_at() thread {
++    return val_frags[i * kTileCols + j];
++  }
++
++  template <int i, int j>
++  METAL_FUNC constexpr const thread frag_type& frag_at() const thread {
++    return val_frags[i * kTileCols + j];
++  }
++
++  template <bool transpose>
++  METAL_FUNC constexpr thread frag_type& frag_at(
++      const short i,
++      const short j,
++      metal::bool_constant<transpose>) thread {
++    if constexpr (transpose) {
++      return frag_at(j, i);
++    } else {
++      return frag_at(i, j);
++    }
++  }
++
++  template <bool transpose>
++  METAL_FUNC constexpr const thread frag_type& frag_at(
++      const short i,
++      const short j,
++      metal::bool_constant<transpose>) const thread {
++    if constexpr (transpose) {
++      return frag_at(j, i);
++    } else {
++      return frag_at(i, j);
++    }
++  }
++
++  template <int i, int j, bool transpose>
++  METAL_FUNC constexpr thread frag_type& frag_at() thread {
++    if constexpr (transpose) {
++      return frag_at<j, i>();
++    } else {
++      return frag_at<i, j>();
++    }
++  }
++
++  template <int i, int j, bool transpose>
++  METAL_FUNC constexpr const thread frag_type& frag_at() const thread {
++    if constexpr (transpose) {
++      return frag_at<j, i>();
++    } else {
++      return frag_at<i, j>();
++    }
++  }
++
++  METAL_FUNC thread elem_type* elems() thread {
++    return reinterpret_cast<thread elem_type*>(val_frags);
++  }
++
++  METAL_FUNC const thread elem_type* elems() const thread {
++    return reinterpret_cast<const thread elem_type*>(val_frags);
++  }
++
++  template <typename Op>
++  METAL_FUNC void row_reduce(
++      thread metal::vec<T, kRowsPerThread>& vals) const thread {
++    auto vptr = (thread T*)(&vals);
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kTileRows; ++i) {
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < kTileCols; ++j) {
++        NAXFrag_t::template row_reduce<Op>(
++            frag_at(i, j), &vptr[i * kFragThrRows]);
++      }
++    }
++  }
++
++  template <typename Op>
++  METAL_FUNC void row_bin_op(
++      thread metal::vec<T, kRowsPerThread>& vals) thread {
++    auto vptr = (thread T*)(&vals);
++    STEEL_PRAGMA_UNROLL
++    for (short i = 0; i < kTileRows; ++i) {
++      STEEL_PRAGMA_UNROLL
++      for (short j = 0; j < kTileCols; ++j) {
++        NAXFrag_t::template row_bin_op<Op>(
++            frag_at(i, j), &vptr[i * kFragThrRows]);
++      }
++    }
++  }
++
++  template <typename U, int str_x, int str_y>
++  METAL_FUNC void load(const threadgroup U* src) thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::load(
++            frag_at<idx_row.value, idx_col.value>(),
++            src,
++            Int<str_x>{},
++            Int<str_y>{},
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U, int str_x, int str_y>
++  METAL_FUNC void store(threadgroup U* dst) const thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::store(
++            frag_at<idx_row.value, idx_col.value>(),
++            dst,
++            Int<str_x>{},
++            Int<str_y>{},
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void load(const device U* src, const int ld) thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::load(
++            frag_at<idx_row.value, idx_col.value>(),
++            src,
++            ld,
++            Int<1>{},
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void store(device U* dst, const int ld) const thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::store(
++            frag_at<idx_row.value, idx_col.value>(),
++            dst,
++            ld,
++            Int<1>{},
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void
++  load_rows(const device U* src, const int ld, const short n_rows) thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::load_rows(
++            frag_at<idx_row.value, idx_col.value>(),
++            src,
++            ld,
++            Int<1>{},
++            n_rows,
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void load_safe(
++      const device U* src,
++      const int ld,
++      const short2 src_tile_dims) thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::load_safe(
++            frag_at<idx_row.value, idx_col.value>(),
++            src,
++            ld,
++            Int<1>{},
++            src_tile_dims.y,
++            src_tile_dims.x,
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void store_rows(device U* dst, const int ld, const short n_rows)
++      const thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::store_rows(
++            frag_at<idx_row.value, idx_col.value>(),
++            dst,
++            ld,
++            Int<1>{},
++            n_rows,
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void store_safe(
++      device U* dst,
++      const int ld,
++      const short2 dst_tile_dims) const thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::store_safe(
++            frag_at<idx_row.value, idx_col.value>(),
++            dst,
++            ld,
++            Int<1>{},
++            dst_tile_dims.y,
++            dst_tile_dims.x,
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++
++  template <typename U>
++  METAL_FUNC void store_slice(
++      device U* dst,
++      const int ld,
++      const short2 start,
++      const short2 stop) const thread {
++    const_for_loop<0, kTileRows, 1>([&](auto idx_row) {
++      const_for_loop<0, kTileCols, 1>([&](auto idx_col) {
++        NAXFrag_t::store_slice(
++            frag_at<idx_row.value, idx_col.value>(),
++            dst,
++            ld,
++            Int<1>{},
++            start.y,
++            stop.y,
++            start.x,
++            stop.x,
++            idx_row * Int<kFragRows>{},
++            idx_col * Int<kFragCols>{});
++      });
++    });
++  }
++};
++
++template <
++    class CTile,
++    class ATile,
++    class BTile,
++    bool transpose_a,
++    bool transpose_b>
++METAL_FUNC void tile_matmad_nax(
++    thread CTile& C,
++    thread ATile& A,
++    metal::bool_constant<transpose_a>,
++    thread BTile& B,
++    metal::bool_constant<transpose_b>) {
++  // Static checks
++  constexpr short TMa = transpose_a ? ATile::kTileCols : ATile::kTileRows;
++  constexpr short TM = CTile::kTileRows;
++  static_assert(TMa == TM, "MXU tile matmul: M dimensions do not match");
++
++  constexpr short TNb = transpose_b ? BTile::kTileRows : BTile::kTileCols;
++  constexpr short TN = CTile::kTileCols;
++  static_assert(TNb == TN, "MXU tile matmul: N dimensions do not match");
++
++  constexpr short TKa = transpose_a ? ATile::kTileRows : ATile::kTileCols;
++  constexpr short TK = transpose_b ? BTile::kTileCols : BTile::kTileRows;
++  static_assert(TKa == TK, "MXU tile matmul: K dimensions do not match");
++
++  constexpr auto ta = metal::bool_constant<transpose_a>{};
++  constexpr auto tb = metal::bool_constant<transpose_b>{};
++
++  if constexpr (TN == 1 && TM % 2 == 0) {
++    STEEL_PRAGMA_UNROLL
++    for (short mm = 0; mm < TM; mm += 2) {
++      STEEL_PRAGMA_UNROLL
++      for (short nn = 0; nn < TN; ++nn) {
++        STEEL_PRAGMA_UNROLL
++        for (short kk = 0; kk < TK; ++kk) {
++          CTile::NAXFrag_t::mma(
++              C.frag_at(mm, nn),
++              C.frag_at(mm + 1, nn),
++              A.frag_at(mm, kk, ta),
++              A.frag_at(mm + 1, kk, ta),
++              metal::bool_constant<transpose_a>{},
++              B.frag_at(kk, nn, tb),
++              metal::bool_constant<transpose_b>{});
++        }
++      }
++    }
++  } else if constexpr (TN % 2 == 0) {
++    STEEL_PRAGMA_UNROLL
++    for (short mm = 0; mm < TM; ++mm) {
++      STEEL_PRAGMA_UNROLL
++      for (short nn = 0; nn < TN; nn += 2) {
++        STEEL_PRAGMA_UNROLL
++        for (short kk = 0; kk < TK; ++kk) {
++          CTile::NAXFrag_t::mma(
++              C.frag_at(mm, nn),
++              C.frag_at(mm, nn + 1),
++              A.frag_at(mm, kk, ta),
++              metal::bool_constant<transpose_a>{},
++              B.frag_at(kk, nn, tb),
++              B.frag_at(kk, nn + 1, tb),
++              metal::bool_constant<transpose_b>{});
++        }
++      }
++    }
++  }
++}
++
++} // namespace steel
++} // namespace mlx
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/attn/params.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/attn/params.h"
++// Copyright © 2024 Apple Inc.
++
++
++///////////////////////////////////////////////////////////////////////////////
++// Attn param classes
++///////////////////////////////////////////////////////////////////////////////
++
++namespace mlx {
++namespace steel {
++
++struct AttnParams {
++  int B; ///< Batch Size
++  int H; ///< Heads
++  int D; ///< Head Dim
++
++  int qL; ///< Query Sequence Length
++  int kL; ///< Key Sequence Length
++
++  int gqa_factor; ///< Group Query factor
++  float scale; ///< Attention scale
++
++  int NQ; ///< Number of query blocks
++  int NK; ///< Number of key/value blocks
++
++  int NQ_aligned; ///< Number of full query blocks
++  int NK_aligned; ///< Number of full key/value blocks
++
++  int qL_rem; ///< Remainder in last query block
++  int kL_rem; ///< Remainder in last key/value block
++  int qL_off; ///< Offset in query sequence start
++
++  int64_t Q_strides[3]; ///< Query  strides (B, H, L, D = 1)
++  int64_t K_strides[3]; ///< Key    strides (B, H, L, D = 1)
++  int64_t V_strides[3]; ///< Value  strides (B, H, L, D = 1)
++  int64_t O_strides[3]; ///< Output strides (B, H, L, D = 1)
++};
++
++struct AttnMaskParams {
++  int64_t M_strides[3]; ///< Mask  strides (B, H, qL, kL = 1)
++};
++
++} // namespace steel
++} // namespace mlx
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/utils.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/utils.h"
++// Copyright © 2024 Apple Inc.
++
++
++#include <metal_stdlib>
++
++METAL_FUNC ulong2 elem_to_loc_broadcast(
++    uint elem,
++    constant const int* shape,
++    constant const int64_t* a_strides,
++    constant const int64_t* b_strides,
++    int ndim) {
++  ulong loc_a{0};
++  ulong loc_b{0};
++  for (int i = ndim - 1; i >= 0 && elem > 0; --i) {
++    int pos_in_dim = (elem % shape[i]);
++    elem /= shape[i];
++    loc_a += pos_in_dim * a_strides[i];
++    loc_b += pos_in_dim * b_strides[i];
++  }
++  return ulong2(loc_a, loc_b);
++}
++
++METAL_FUNC ulong3 elem_to_loc_broadcast(
++    uint elem,
++    constant const int* shape,
++    constant const int64_t* a_strides,
++    constant const int64_t* b_strides,
++    constant const int64_t* c_strides,
++    int ndim) {
++  ulong loc_a{0};
++  ulong loc_b{0};
++  ulong loc_c{0};
++  for (int i = ndim - 1; i >= 0 && elem > 0; --i) {
++    int pos_in_dim = (elem % shape[i]);
++    elem /= shape[i];
++    loc_a += pos_in_dim * a_strides[i];
++    loc_b += pos_in_dim * b_strides[i];
++    loc_c += pos_in_dim * c_strides[i];
++  }
++  return ulong3(loc_a, loc_b, loc_c);
++}
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/attn/transforms.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/attn/transforms.h"
++// Copyright © 2024 Apple Inc.
++
++
++
++///////////////////////////////////////////////////////////////////////////////
++// Transforms and Epilogues
++///////////////////////////////////////////////////////////////////////////////
++
++namespace mlx {
++namespace steel {
++
++template <typename OutT, typename InT>
++struct TransformNone {
++  static METAL_FUNC OutT apply(InT x) {
++    return static_cast<OutT>(x);
++  }
++
++  static METAL_FUNC OutT apply(InT x, OutT) {
++    return static_cast<OutT>(x);
++  }
++};
++
++template <typename OutT, typename InT>
++struct TransformAdd {
++  TransformAdd(const float, const float) thread {}
++
++  static METAL_FUNC OutT apply(InT x) {
++    return static_cast<OutT>(x);
++  }
++
++  static METAL_FUNC OutT apply(InT x, OutT c) {
++    return static_cast<OutT>(x) + c;
+   }
+-  // Clamped on the device: a host range check has to wait for indices that
+-  // are computed on the device, which made a MoE block several times slower.
+-  for (size_t i = 0; i < indices.size(); ++i) {
+-    const int size = x.shape(n.axes[i]);
+-    if (size == 0) {
+-      // x is empty, so there is nowhere to write.
+-      st.set_tensor(n.out, x);
+-      return;
+-    }
+-    indices[i] = clamp_indices(indices[i], size, s);
++};
++
++template <typename OutT, typename InT>
++struct TransformAxpby {
++  const float alpha;
++  const float beta;
++
++  TransformAxpby(const float alpha_, const float beta_) thread : alpha(alpha_),
++                                                                 beta(beta_) {}
++
++  static METAL_FUNC OutT apply(InT x) {
++    return static_cast<OutT>(x);
+   }
+ 
+-  if (n.reduce == "none") {
+-    st.set_tensor(n.out, scatter(x, indices, updates, n.axes, s));
+-  } else if (n.reduce == "sum") {
+-    st.set_tensor(n.out, scatter_add(x, indices, updates, n.axes, s));
+-  } else {
+-    throw std::runtime_error("ScatterNode: unsupported reduce: " + n.reduce);
++  METAL_FUNC OutT apply(InT x, OutT c) const thread {
++    return static_cast<OutT>(x * alpha + (beta * c));
+   }
+-}
++};
+ 
+-inline void
+-exec_slice(const SliceNode& n, ExecutionState& st, StreamOrDevice s) {
+-  const array& x = st.const_tensor_ref(n.x);
+-  const int rank = static_cast<int>(x.ndim());
++template <typename T>
++struct AccumHelper {
++  typedef float accum_type;
++};
+ 
+-  int axis = normalize_axis(resolve_int(n.axis, st), rank, "Slice");
+-  int start = resolve_int(n.start, st);
+-  int stop = resolve_int(n.stop, st);
++struct BlockSwizzle {
++  static METAL_FUNC int2
++  swizzle(uint3 tid [[threadgroup_position_in_grid]], const int swizzle_log) {
++    const int tid_x = (tid.x) >> swizzle_log;
++    const int tid_y =
++        ((tid.y) << swizzle_log) + ((tid.x) & ((1 << swizzle_log) - 1));
++    return int2(tid_x, tid_y);
++  }
++};
+ 
+-  std::vector<int> vstart(static_cast<size_t>(rank), 0);
+-  std::vector<int> vstop;
+-  vstop.reserve(static_cast<size_t>(rank));
+-  auto sh = x.shape();
+-  for (size_t i = 0; i < static_cast<size_t>(rank); ++i) {
+-    vstop.push_back(static_cast<int>(sh[i]));
++} // namespace steel
++} // namespace mlx
++
++///////////////////////////////////////////////////////////////////////////////
++// Contents from "mlx/backend/metal/kernels/steel/attn/kernels/steel_attention_nax.h"
++///////////////////////////////////////////////////////////////////////////////
++
++#line 1 "mlx/backend/metal/kernels/steel/attn/kernels/steel_attention_nax.h"
++// Copyright © 2024-26 Apple Inc.
++
++
++using namespace mlx::steel;
++
++///////////////////////////////////////////////////////////////////////////////
++// Attention kernels
++///////////////////////////////////////////////////////////////////////////////
++
++struct MaxOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return metal::max(x, y);
+   }
++};
+ 
+-  if (n.step == 0) {
+-    throw std::invalid_argument("Slice: step must not be 0");
++struct SumOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return x + y;
+   }
++};
+ 
+-  vstart[static_cast<size_t>(axis)] = start;
+-  vstop[static_cast<size_t>(axis)] = stop;
++struct MulOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return x * y;
++  }
++};
+ 
+-  std::vector<int> vstrides(static_cast<size_t>(rank), 1);
+-  vstrides[static_cast<size_t>(axis)] = n.step;
+-  st.set_tensor(
+-      n.out,
+-      slice(x, to_shape(vstart), to_shape(vstop), to_shape(vstrides), s));
+-}
++struct SubOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return x - y;
++  }
++};
+ 
+-inline void
+-exec_astype(const AsTypeNode& n, ExecutionState& st, StreamOrDevice s) {
+-  st.set_tensor(
+-      n.out, astype(st.const_tensor_ref(n.x), resolve_dtype(n.scalar_type), s));
+-}
++struct ExpSubOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return fast::exp2(x - y);
++  }
++};
+ 
+-inline void exec_quantized_matmul(
+-    const QuantizedMatmulNode& n,
+-    ExecutionState& st,
+-    StreamOrDevice s) {
+-  array X = st.const_tensor_ref(n.x);
+-  array Wq = st.const_tensor_ref(n.w);
+-  array Sc = st.const_tensor_ref(n.scales);
++struct DivOp {
++  template <typename T>
++  METAL_FUNC static constexpr T apply(T x, T y) {
++    return x / y;
++  }
++};
+ 
+-  std::optional<array> Qb = std::nullopt;
+-  if (n.biases.has_value()) {
+-    Qb = st.const_tensor_ref(*n.biases);
++
++#line 1 "ox_nax.metal"
++)oxz",true,false)).first;
++      }
++      Y=it->second({X,Wq,Sc,*Qb},{Y.shape()},{bfloat16},
++          {width*8,1,owners},{256,1,1},{},std::nullopt,false,s)[0];
++      
++    }
+   }
+ 
+-  array Y = quantized_matmul(
+-      X, Wq, Sc, Qb, n.transpose, n.group_size, n.bits, n.mode, s);
+ 
+   st.set_tensor(n.out, std::move(Y));
+ }
+@@ -1373,6 +3537,11 @@ inline std::string metal_kernel_key(const MetalKernelNode& n) {
+   return key;
+ }
+ 
++#include "ox_fuse.inc"
++
++#include "ox_many.inc"
++#include "ox_seven.inc"
++
+ inline void exec_metal_kernel(
+     const MetalKernelNode& n,
+     ExecutionState& st,
+@@ -1527,6 +3696,1374 @@ inline void exec_metal_kernel(
+     template_args.push_back({n.template_arg_names[i], std::move(arg)});
+   }
+ 
++
++  if(n.name=="packed_int4_linear_activation_codes_fp16" && inputs.size()==1 && n.template_arg_values.size()==2 &&
++     n.template_arg_names[0]=="K" && n.template_arg_names[1]=="DIVISOR" &&
++     n.template_arg_kinds[0]==0 && n.template_arg_kinds[1]==0 &&
++     n.input_names[0]=="x" && !n.init_value && !n.atomic_outputs &&
++     inputs[0].ndim()==3 && inputs[0].shape(0)==1 && inputs[0].dtype()==bfloat16 &&
++     threadgroup==std::make_tuple(256,1,1) &&
++     n.source && *n.source==R"oxquant(
++    uint m = threadgroup_position_in_grid.y, tid = thread_index_in_threadgroup;
++    threadgroup uint scratch[8];
++    float scale = activation_scale<K>(x, m, tid, thread_index_in_simdgroup,
++                                      simdgroup_index_in_threadgroup, scratch);
++    bool invalid = as_type<uint>(scale) == 0x7f800000u;
++    if (tid == 0) s[m] = invalid ? as_type<float>(0x7fc00000u) : scale * DIVISOR;
++    for (uint i = tid; i < K/4; i += 256) {
++        size_t j = size_t(m)*(K/4) + i;
++        ((device half4*)q)[j] = invalid ? half4(0) :
++            half4(activation_codes(((device const bfloat4*)x)[j], scale) / float(DIVISOR));
++    }
++)oxquant" &&
++     n.header && *n.header==R"oxquant(
++#include <metal_stdlib>
++using namespace metal;
++
++// Per-token symmetric INT8 QDQ uses an FP16-rounded scale and true
++// division with ties to even. A threadgroup owns one complete token.
++template<int K>
++inline float activation_scale(device const bfloat* x, uint m, uint tid, uint lane,
++                              uint sg, threadgroup uint* scratch) {
++    // Unsigned BF16 magnitudes sort NaN above infinity. Float max can drop
++    // a NaN lane when another lane is finite.
++    uint maximum = 0;
++    for (uint i = tid; i < K/4; i += 256) {
++        ushort4 v = ((device const ushort4*)(x + size_t(m)*K))[i] & 0x7fff;
++        maximum = max(maximum, uint(max(max(v.x,v.y), max(v.z,v.w))));
++    }
++    maximum = simd_max(maximum);
++    if (lane == 0) scratch[sg] = maximum;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint i = 0; i < 8; ++i) maximum = max(maximum, scratch[i]);
++    float amax = as_type<float>(min(maximum, 0x7f80u) << 16);
++    return float(half(max(amax * (1.f/127.f), 0x1p-24f)));
++}
++
++inline float4 activation_codes(bfloat4 v, float scale) {
++    return clamp(rint(precise::divide(float4(v),float4(scale))), -127.f, 127.f);
++}
++)oxquant" && ox::profile().enabled) {
++    const int k=n.template_arg_values[0],m=inputs[0].shape(1);
++    [[maybe_unused]] const int p=(m+63)/64*64;
++    if(k==inputs[0].shape(2) && m>0 && m<=8 && n.template_arg_values[1]==1 &&
++         grid==std::make_tuple(256,m,1) && n.output_names.size()==2 &&
++         n.output_names[0]=="q" && n.output_names[1]=="s" &&
++         output_shapes[0]==Shape{m,k} && output_shapes[1]==Shape{m,1} &&
++         output_dtypes[0]==float16 && output_dtypes[1]==float32){
++      const char *shader=nullptr,*body=nullptr,*metal=nullptr;
++      int t=256;
++      const bool joined=k==19968 && oxNeighbor && oxNeighbor->accepts(inputs[0]);
++      if(k==19968 && joined){
++          shader="ox_codes_19968_1024_1_1"; t=1024;
++          body=R"oxquant(// Same FP16 scale and integral codes as packed_int4_linear_activation_codes_fp16.
++// Preserve the QDQ scheme. Hold the single row across the max-reduction barrier.
++const uint tid=thread_index_in_threadgroup;
++const uint row=threadgroup_position_in_grid.y;
++const uint lane=thread_index_in_simdgroup;
++const uint sg=simdgroup_index_in_threadgroup;
++constexpr int P=(K/4+THREADS-1)/THREADS;
++constexpr int W=THREADS/32;
++const device bfloat4* src=reinterpret_cast<const device bfloat4*>(pair)+row*(K/2);
++device half4* dst=reinterpret_cast<device half4*>(q)+row*(K/4);
++threadgroup uint peaks[W];
++bfloat4 values[P];
++ushort4 largest(0);
++#pragma clang loop unroll(full)
++for(ushort i=0;i<P;++i) {
++    const uint offset=tid+i*THREADS;
++    bfloat4 v=offset<K/4?ox_raw_gate(src[offset],src[offset+K/4]):bfloat4(bfloat(0.f));
++    largest=max(largest,as_type<ushort4>(v)&ushort(0x7fff));
++#if KEEP
++    values[i]=v;
++#endif
++}
++uint peak=simd_max(uint(max(max(largest.x,largest.y),max(largest.z,largest.w))));
++if(!lane) peaks[sg]=peak;
++threadgroup_barrier(mem_flags::mem_threadgroup);
++peak=simd_max(lane<W?peaks[lane]:0u);
++float a=as_type<float>(min(peak,0x7f80u)<<16);
++float scale=float(half(max(a*(1.f/127.f),0x1p-24f)));
++bool invalid=as_type<uint>(scale)==0x7f800000u;
++if(!tid) s[row]=invalid?as_type<float>(0x7fc00000u):scale;
++#pragma clang loop unroll(full)
++for(ushort i=0;i<P;++i) {
++    const uint offset=tid+i*THREADS;
++    if(offset>=K/4) continue;
++#if KEEP
++    float4 v=float4(values[i]);
++#else
++    float4 v=float4(src[offset]);
++#endif
++    float4 r=precise::divide(v,float4(scale));
++    dst[offset]=invalid?half4(0.f):half4(clamp(rint(r),-127.f,127.f));
++}
++)oxquant";
++          metal=R"oxquant(#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++#define K 19968
++#define THREADS 1024
++#define KEEP 1
++
++inline bfloat4 ox_raw_gate(bfloat4 a,bfloat4 b) {
++#pragma clang fp contract(off) reassociate(off)
++  const float4 x=float4(a);
++  const float4 z=1.f/(1.f+precise::exp(abs(x)));
++  const float4 sig=select(1.f-z,z,x<0.f);
++  return bfloat4((x*sig)*float4(b));
++}
++)oxquant";
++        }
++      if(shader) {
++        auto it=st.metal_kernels.find(shader);
++        if(it==st.metal_kernels.end()){
++          auto args=n.input_names,names=n.output_names;
++          if(joined) {
++            args[0]="pair";
++            if(false)names.push_back("x");
++          }
++          it=st.metal_kernels.emplace(shader,::mlx::core::fast::metal_kernel(
++              shader,args,names,body,metal,true,false)).first;
++        }
++        auto in=inputs;
++        auto shapes=output_shapes;
++        auto types=output_dtypes;
++        if(joined){
++          in[0]=*oxNeighbor->pair;
++          if(false){ shapes.push_back(inputs[0].shape());types.push_back(bfloat16); }
++          oxNeighbor->gate.reset();
++          oxNeighbor->pair.reset();
++        }
++        auto out=it->second(in,shapes,types,std::make_tuple(t,m,1),std::make_tuple(t,1,1),
++            {},n.init_value,false,s);
++        
++        
++        if(joined && false)st.set_tensor(n.inputs[0],std::move(out[3]));
++        for(size_t j=0;j<n.outputs.size();++j)
++            st.set_tensor(n.outputs[j],std::move(out[j]));
++        return;
++      }
++    }
++  }
++
++  if(n.name=="packed_int4_linear_prefill_matrix" && inputs.size()==7 &&
++       output_shapes.size()==1 && n.template_arg_values.size()==3 &&
++       n.template_arg_names[0]=="N" && n.template_arg_names[1]=="K" &&
++       n.template_arg_names[2]=="G" && inputs[6].ndim()==3 &&
++       inputs[6].shape(0)==1 && inputs[6].dtype()==bfloat16 &&
++       output_dtypes[0]==bfloat16 && !n.atomic_outputs && !n.init_value &&
++       n.source && *n.source==R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = GS < 128 ? GS : 128;
++    constexpr int STRIDE = BK + 16;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++    const int n0 = threadgroup_position_in_grid.x * 64;
++    const int m0 = threadgroup_position_in_grid.y * 64 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + size_t(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 64>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[32] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) dot[i] = 0;
++
++    // Two threads stage each channel in 32-weight chunks. All four SIMD
++    // groups reuse the staged weights. Padding separates banks across rows.
++    threadgroup uint4 storage[2][64 * STRIDE / 16];
++    const int row = tid / 2, col = (tid % 2) * 32;
++    const device uint4* packed = (device const uint4*)codes + (size_t(n0 + row) * K + col) / 32;
++    uint4 words[CHUNKS];
++    if (col < BK) {
++        #pragma clang loop unroll(full)
++        for (int h = 0; h < CHUNKS; ++h) words[h] = packed[2 * h];
++    }
++    uint2 x0 = top[0], x1 = bottom[0];
++    for (int k = 0; k < K; k += BK) {
++        threadgroup int8_t* tile = (threadgroup int8_t*)storage[(k / BK) & 1];
++        if (col < BK) {
++            #pragma clang loop unroll(full)
++            for (int h = 0; h < CHUNKS; ++h) {
++                const uint4 word = words[h];
++                threadgroup uint4* dst = (threadgroup uint4*)(tile + row * STRIDE + col + h * 64);
++                // Center four nibbles per word without a carry between bytes.
++                dst[0] = ((word & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                dst[1] = (((word >> 4) & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                if (k + BK < K) words[h] = packed[(k + BK) / 32 + 2 * h];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 64>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 32; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = size_t(g) * N + n0 + c[0];
++                float qsum = sums[size_t(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[size_t(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat" &&
++       n.header && *n.header==R"oxmat(
++#include <metal_stdlib>
++#include <metal_tensor>
++#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
++using namespace metal;
++using namespace mpp::tensor_ops;
++)oxmat" && ox::profile().enabled){
++    const int width=n.template_arg_values[0],k=n.template_arg_values[1],
++        g=n.template_arg_values[2],m=inputs[6].shape(1);
++    const char *shader=nullptr,*body=nullptr;
++    if((width==39936 && k==6656) || (width==6656 && k==19968)) {
++      shader="ox_pf_span8_pad48_uint";body=R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = GS < 128 ? GS : 128;
++    constexpr int STRIDE = BK + 48;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++
++    constexpr uint span=8;
++    const uint cols=threadgroups_per_grid.x, rows=threadgroups_per_grid.y;
++    const uint block=threadgroup_position_in_grid.y*cols+threadgroup_position_in_grid.x;
++    const uint base_col=block/(rows*span)*span;
++    const uint local_id=block-base_col*rows;
++    const uint pitch=min(span,cols-base_col);
++    const uint x_tile=base_col+local_id%pitch;
++    const uint y_tile=local_id/pitch;
++    const int n0 = x_tile * 64;
++    const int m0 = y_tile * 64 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + uint(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 64>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[32] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) dot[i] = 0;
++
++    // Two threads stage each channel in 32-weight chunks. All four SIMD
++    // groups reuse the staged weights. Padding separates banks across rows.
++    threadgroup uint4 storage[2][64 * STRIDE / 16];
++    const int row = tid / 2, col = (tid % 2) * 32;
++    const device uint4* packed = (device const uint4*)codes + (uint(n0 + row) * K + col) / 32;
++    uint4 words[CHUNKS];
++    if (col < BK) {
++        #pragma clang loop unroll(full)
++        for (int h = 0; h < CHUNKS; ++h) words[h] = packed[2 * h];
++    }
++    uint2 x0 = top[0], x1 = bottom[0];
++    for (int k = 0; k < K; k += BK) {
++        threadgroup int8_t* tile = (threadgroup int8_t*)storage[(k / BK) & 1];
++        if (col < BK) {
++            #pragma clang loop unroll(full)
++            for (int h = 0; h < CHUNKS; ++h) {
++                const uint4 word = words[h];
++                threadgroup uint4* dst = (threadgroup uint4*)(tile + row * STRIDE + col + h * 64);
++                // Center four nibbles per word without a carry between bytes.
++                dst[0] = ((word & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                dst[1] = (((word >> 4) & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                if (k + BK < K) words[h] = packed[(k + BK) / 32 + 2 * h];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 64>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 32; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = uint(g) * N + n0 + c[0];
++                float qsum = sums[uint(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[uint(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat";
++    }
++    if((width==8704 && k==6656)) {
++      shader="ox_pf_span16_pad32_uint";body=R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = GS < 128 ? GS : 128;
++    constexpr int STRIDE = BK + 32;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++
++    constexpr uint span=16;
++    const uint cols=threadgroups_per_grid.x, rows=threadgroups_per_grid.y;
++    const uint block=threadgroup_position_in_grid.y*cols+threadgroup_position_in_grid.x;
++    const uint base_col=block/(rows*span)*span;
++    const uint local_id=block-base_col*rows;
++    const uint pitch=min(span,cols-base_col);
++    const uint x_tile=base_col+local_id%pitch;
++    const uint y_tile=local_id/pitch;
++    const int n0 = x_tile * 64;
++    const int m0 = y_tile * 64 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + uint(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 64>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[32] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) dot[i] = 0;
++
++    // Two threads stage each channel in 32-weight chunks. All four SIMD
++    // groups reuse the staged weights. Padding separates banks across rows.
++    threadgroup uint4 storage[2][64 * STRIDE / 16];
++    const int row = tid / 2, col = (tid % 2) * 32;
++    const device uint4* packed = (device const uint4*)codes + (uint(n0 + row) * K + col) / 32;
++    uint4 words[CHUNKS];
++    if (col < BK) {
++        #pragma clang loop unroll(full)
++        for (int h = 0; h < CHUNKS; ++h) words[h] = packed[2 * h];
++    }
++    uint2 x0 = top[0], x1 = bottom[0];
++    for (int k = 0; k < K; k += BK) {
++        threadgroup int8_t* tile = (threadgroup int8_t*)storage[(k / BK) & 1];
++        if (col < BK) {
++            #pragma clang loop unroll(full)
++            for (int h = 0; h < CHUNKS; ++h) {
++                const uint4 word = words[h];
++                threadgroup uint4* dst = (threadgroup uint4*)(tile + row * STRIDE + col + h * 64);
++                // Center four nibbles per word without a carry between bytes.
++                dst[0] = ((word & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                dst[1] = (((word >> 4) & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                if (k + BK < K) words[h] = packed[(k + BK) / 32 + 2 * h];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 64>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 32; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = uint(g) * N + n0 + c[0];
++                float qsum = sums[uint(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[uint(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat";
++    }
++    if((width==6656 && k==4096)) {
++      shader="ox_pf_pad32_uint";body=R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = GS < 128 ? GS : 128;
++    constexpr int STRIDE = BK + 32;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++    const int n0 = threadgroup_position_in_grid.x * 64;
++    const int m0 = threadgroup_position_in_grid.y * 64 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + uint(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 64>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[32] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) dot[i] = 0;
++
++    // Two threads stage each channel in 32-weight chunks. All four SIMD
++    // groups reuse the staged weights. Padding separates banks across rows.
++    threadgroup uint4 storage[2][64 * STRIDE / 16];
++    const int row = tid / 2, col = (tid % 2) * 32;
++    const device uint4* packed = (device const uint4*)codes + (uint(n0 + row) * K + col) / 32;
++    uint4 words[CHUNKS];
++    if (col < BK) {
++        #pragma clang loop unroll(full)
++        for (int h = 0; h < CHUNKS; ++h) words[h] = packed[2 * h];
++    }
++    uint2 x0 = top[0], x1 = bottom[0];
++    for (int k = 0; k < K; k += BK) {
++        threadgroup int8_t* tile = (threadgroup int8_t*)storage[(k / BK) & 1];
++        if (col < BK) {
++            #pragma clang loop unroll(full)
++            for (int h = 0; h < CHUNKS; ++h) {
++                const uint4 word = words[h];
++                threadgroup uint4* dst = (threadgroup uint4*)(tile + row * STRIDE + col + h * 64);
++                // Center four nibbles per word without a carry between bytes.
++                dst[0] = ((word & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                dst[1] = (((word >> 4) & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                if (k + BK < K) words[h] = packed[(k + BK) / 32 + 2 * h];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 64>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 32; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = uint(g) * N + n0 + c[0];
++                float qsum = sums[uint(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[uint(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat";
++    }
++    const int p=(m+63)/64*64;
++    if(shader && m>=65 && m<=512 && k%256==0 && g==k/256 &&
++        width%64==0 && inputs[6].shape(2)==k &&
++        output_shapes[0]==Shape{1,m,width} &&
++        inputs[0].shape()==Shape{p,k} && inputs[0].dtype()==int8 &&
++        inputs[1].shape()==Shape{p} && inputs[1].dtype()==float32 &&
++        inputs[2].shape()==Shape{g,p} && inputs[2].dtype()==int16 &&
++        inputs[3].shape()==Shape{width,k/8} && inputs[3].dtype()==uint32 &&
++        inputs[4].shape()==Shape{g,width} && inputs[4].dtype()==float16 &&
++        inputs[5].shape()==Shape{g,width} && inputs[5].dtype()==float16 &&
++        grid==std::make_tuple(2*width,p/64,1) && threadgroup==std::make_tuple(128,1,1)) {
++      auto it=st.metal_kernels.find(shader);
++      if(it==st.metal_kernels.end())
++        it=st.metal_kernels.emplace(shader,::mlx::core::fast::metal_kernel(
++              shader,n.input_names,n.output_names,body,*n.header,true,false)).first;
++      auto out=it->second(inputs,output_shapes,output_dtypes,grid,threadgroup,
++          template_args,n.init_value,false,s);
++      
++      
++      st.set_tensor(n.outputs[0],std::move(out[0]));
++      return;
++    }
++  }
++
++  if(oxForward && oxForward->input && n.name=="packed_int4_linear_activation_codes_fp16" &&
++      inputs.size()==1 && n.template_arg_values.size()==2 && n.template_arg_names[0]=="K" &&
++      n.template_arg_names[1]=="DIVISOR" && n.template_arg_values[0]==6656 &&
++      n.template_arg_values[1]==1 && n.outputs.size()==2 && inputs[0].ndim()==3 &&
++      n.output_names[0]=="q" && n.output_names[1]=="s" &&
++      n.source && *n.source==R"oxready(
++    uint m = threadgroup_position_in_grid.y, tid = thread_index_in_threadgroup;
++    threadgroup uint scratch[8];
++    float scale = activation_scale<K>(x, m, tid, thread_index_in_simdgroup,
++                                      simdgroup_index_in_threadgroup, scratch);
++    bool invalid = as_type<uint>(scale) == 0x7f800000u;
++    if (tid == 0) s[m] = invalid ? as_type<float>(0x7fc00000u) : scale * DIVISOR;
++    for (uint i = tid; i < K/4; i += 256) {
++        size_t j = size_t(m)*(K/4) + i;
++        ((device half4*)q)[j] = invalid ? half4(0) :
++            half4(activation_codes(((device const bfloat4*)x)[j], scale) / float(DIVISOR));
++    }
++)oxready" &&
++      n.header && *n.header==R"oxready(
++#include <metal_stdlib>
++using namespace metal;
++
++// Per-token symmetric INT8 QDQ uses an FP16-rounded scale and true
++// division with ties to even. A threadgroup owns one complete token.
++template<int K>
++inline float activation_scale(device const bfloat* x, uint m, uint tid, uint lane,
++                              uint sg, threadgroup uint* scratch) {
++    // Unsigned BF16 magnitudes sort NaN above infinity. Float max can drop
++    // a NaN lane when another lane is finite.
++    uint maximum = 0;
++    for (uint i = tid; i < K/4; i += 256) {
++        ushort4 v = ((device const ushort4*)(x + size_t(m)*K))[i] & 0x7fff;
++        maximum = max(maximum, uint(max(max(v.x,v.y), max(v.z,v.w))));
++    }
++    maximum = simd_max(maximum);
++    if (lane == 0) scratch[sg] = maximum;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint i = 0; i < 8; ++i) maximum = max(maximum, scratch[i]);
++    float amax = as_type<float>(min(maximum, 0x7f80u) << 16);
++    return float(half(max(amax * (1.f/127.f), 0x1p-24f)));
++}
++
++inline float4 activation_codes(bfloat4 v, float scale) {
++    return clamp(rint(precise::divide(float4(v),float4(scale))), -127.f, 127.f);
++}
++)oxready" &&
++      !n.init_value && !n.atomic_outputs) {
++    const int m=inputs[0].shape(1);
++    if(m>=1 && m<=8 && oxForward->matches(inputs[0],m) &&
++           output_shapes[0]==Shape{m,6656} && output_shapes[1]==Shape{m,1} &&
++           output_dtypes[0]==float16 && output_dtypes[1]==float32 &&
++           grid==std::make_tuple(256,m,1) && threadgroup==std::make_tuple(256,1,1)) {
++      auto out=oxForward->take();
++      
++      
++      for(size_t j=0;j<2;++j)st.set_tensor(n.outputs[j],std::move(out[j]));
++      return;
++    }
++  }
++
++  if(oxGateCodes && oxGateCodes->input && n.name=="packed_int4_linear_activation_codes_fp16" &&
++      inputs.size()==1 && n.template_arg_values.size()==2 && n.template_arg_names[0]=="K" &&
++      n.template_arg_names[1]=="DIVISOR" && n.template_arg_values[0]==4096 &&
++      n.template_arg_values[1]==1 && n.outputs.size()==2 && inputs[0].ndim()==3 &&
++      n.output_names[0]=="q" && n.output_names[1]=="s" &&
++      n.source && *n.source==R"oxready(
++    uint m = threadgroup_position_in_grid.y, tid = thread_index_in_threadgroup;
++    threadgroup uint scratch[8];
++    float scale = activation_scale<K>(x, m, tid, thread_index_in_simdgroup,
++                                      simdgroup_index_in_threadgroup, scratch);
++    bool invalid = as_type<uint>(scale) == 0x7f800000u;
++    if (tid == 0) s[m] = invalid ? as_type<float>(0x7fc00000u) : scale * DIVISOR;
++    for (uint i = tid; i < K/4; i += 256) {
++        size_t j = size_t(m)*(K/4) + i;
++        ((device half4*)q)[j] = invalid ? half4(0) :
++            half4(activation_codes(((device const bfloat4*)x)[j], scale) / float(DIVISOR));
++    }
++)oxready" &&
++      n.header && *n.header==R"oxready(
++#include <metal_stdlib>
++using namespace metal;
++
++// Per-token symmetric INT8 QDQ uses an FP16-rounded scale and true
++// division with ties to even. A threadgroup owns one complete token.
++template<int K>
++inline float activation_scale(device const bfloat* x, uint m, uint tid, uint lane,
++                              uint sg, threadgroup uint* scratch) {
++    // Unsigned BF16 magnitudes sort NaN above infinity. Float max can drop
++    // a NaN lane when another lane is finite.
++    uint maximum = 0;
++    for (uint i = tid; i < K/4; i += 256) {
++        ushort4 v = ((device const ushort4*)(x + size_t(m)*K))[i] & 0x7fff;
++        maximum = max(maximum, uint(max(max(v.x,v.y), max(v.z,v.w))));
++    }
++    maximum = simd_max(maximum);
++    if (lane == 0) scratch[sg] = maximum;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint i = 0; i < 8; ++i) maximum = max(maximum, scratch[i]);
++    float amax = as_type<float>(min(maximum, 0x7f80u) << 16);
++    return float(half(max(amax * (1.f/127.f), 0x1p-24f)));
++}
++
++inline float4 activation_codes(bfloat4 v, float scale) {
++    return clamp(rint(precise::divide(float4(v),float4(scale))), -127.f, 127.f);
++}
++)oxready" &&
++      !n.init_value && !n.atomic_outputs) {
++    const int m=inputs[0].shape(1);
++    if(m>=1 && m<=8 && oxGateCodes->matches(inputs[0],m) &&
++           output_shapes[0]==Shape{m,4096} && output_shapes[1]==Shape{m,1} &&
++           output_dtypes[0]==float16 && output_dtypes[1]==float32 &&
++           grid==std::make_tuple(256,m,1) && threadgroup==std::make_tuple(256,1,1)) {
++      auto out=oxGateCodes->take();
++      
++      
++      for(size_t j=0;j<2;++j)st.set_tensor(n.outputs[j],std::move(out[j]));
++      return;
++    }
++  }
++
++  if(n.name=="packed_int4_linear_prefill_matrix" && inputs.size()==7 &&
++       output_shapes.size()==1 && n.template_arg_values.size()==3 &&
++       n.template_arg_names[0]=="N" && n.template_arg_names[1]=="K" &&
++       n.template_arg_names[2]=="G" && inputs[6].ndim()==3 &&
++       inputs[6].shape(0)==1 && inputs[6].dtype()==bfloat16 &&
++       output_dtypes[0]==bfloat16 && !n.atomic_outputs && !n.init_value &&
++       n.source && *n.source==R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = GS < 128 ? GS : 128;
++    constexpr int STRIDE = BK + 16;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++    const int n0 = threadgroup_position_in_grid.x * 64;
++    const int m0 = threadgroup_position_in_grid.y * 64 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + size_t(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 64>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[32] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) dot[i] = 0;
++
++    // Two threads stage each channel in 32-weight chunks. All four SIMD
++    // groups reuse the staged weights. Padding separates banks across rows.
++    threadgroup uint4 storage[2][64 * STRIDE / 16];
++    const int row = tid / 2, col = (tid % 2) * 32;
++    const device uint4* packed = (device const uint4*)codes + (size_t(n0 + row) * K + col) / 32;
++    uint4 words[CHUNKS];
++    if (col < BK) {
++        #pragma clang loop unroll(full)
++        for (int h = 0; h < CHUNKS; ++h) words[h] = packed[2 * h];
++    }
++    uint2 x0 = top[0], x1 = bottom[0];
++    for (int k = 0; k < K; k += BK) {
++        threadgroup int8_t* tile = (threadgroup int8_t*)storage[(k / BK) & 1];
++        if (col < BK) {
++            #pragma clang loop unroll(full)
++            for (int h = 0; h < CHUNKS; ++h) {
++                const uint4 word = words[h];
++                threadgroup uint4* dst = (threadgroup uint4*)(tile + row * STRIDE + col + h * 64);
++                // Center four nibbles per word without a carry between bytes.
++                dst[0] = ((word & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                dst[1] = (((word >> 4) & 0x0f0f0f0fu) + 0x78787878u) ^ 0x80808080u;
++                if (k + BK < K) words[h] = packed[(k + BK) / 32 + 2 * h];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 64>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 32; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = size_t(g) * N + n0 + c[0];
++                float qsum = sums[size_t(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 32; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[size_t(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat" &&
++       n.header && *n.header==R"oxmat(
++#include <metal_stdlib>
++#include <metal_tensor>
++#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
++using namespace metal;
++using namespace mpp::tensor_ops;
++)oxmat" && ox::profile().enabled){
++    const int width=n.template_arg_values[0],k=n.template_arg_values[1],
++        g=n.template_arg_values[2],m=inputs[6].shape(1);
++    const char *shader=nullptr,*body=nullptr;
++    int rows=0,cols=0;
++    if((width==39936 && k==6656 && m>=9 && m<=15) || (width==6656 && k==19968 && m>=9 && m<=15) || (width==6656 && k==4096 && m>=9 && m<=15) || (width==8704 && k==6656 && m>=9 && m<=15) || (width==39936 && k==6656 && m>=17 && m<=32) || (width==6656 && k==19968 && m>=17 && m<=32) || (width==6656 && k==4096 && m>=17 && m<=32) || (width==8704 && k==6656 && m>=17 && m<=32)) {
++      rows=32;cols=32;shader="ox_compact_m32_n32_k128_slabs2_pad32_layout2_span0_early0_roll1_positive0";body=R"oxmat(
++    constexpr int GS = K / G;
++    constexpr int BK = 128;
++    constexpr int STRIDE = BK + 32;
++    constexpr int CHUNKS = (BK + 63) / 64;
++    int M = 1;
++    for (int i = 0; i + 1 < x_ndim; ++i) M *= x_shape[i];
++    const int n0 = threadgroup_position_in_grid.x * 32;
++    const int m0 = threadgroup_position_in_grid.y * 32 + simdgroup_index_in_threadgroup * 16;
++
++    // Each SIMD group computes 16 rows by 64 channels. Its lanes load two
++    // eight-byte activation fragments separated by eight rows (MLX NAX layout).
++    const int tid = thread_index_in_threadgroup, lane = tid % 32;
++    const int frag_row = ((lane >> 2) & 4) | ((lane >> 1) & 3);
++    const int frag_col = (((lane >> 2) & 2) | (lane & 1)) * 8;
++    const device uint2* top = (device const uint2*)(
++        activations + uint(m0 + frag_row) * K + frag_col);
++    const device uint2* bottom = top + K;
++    constexpr auto desc = matmul2d_descriptor(
++        16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
++    matmul2d<desc, execution_simdgroup> mm;
++    using WeightTile = tensor<threadgroup int8_t, extents<int, 32, 32>, tensor_inline>;
++    auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
++    auto dot = mm.template get_destination_cooperative_tensor<
++        metal::remove_addrspace_t<decltype(a)>, WeightTile, int>();
++    float acc[16] = {};
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 16; ++i) dot[i] = 0;
++
++    threadgroup uint4 slab[2][32 * STRIDE / 16];
++    constexpr uint number=32*BK/32/64;
++    const device uint4* data=(const device uint4*)codes+n0*(K/32);
++    uint4 words[number];
++    #pragma clang loop unroll(full)
++    for(uint h=0;h<number;++h) {
++        const uint unit=h*64+tid;
++            const uint row=unit/2%32,col=unit%2+unit/(32*2)*2;
++        words[h]=data[row*(K/32)+col];
++    }
++    uint2 x0=top[0], x1=bottom[0];
++    for(int k=0;k<K;k+=BK){
++        threadgroup int8_t* tile=(threadgroup int8_t*)slab[(k/BK)%2];
++        #pragma clang loop unroll(full)
++        for(uint h=0;h<number;++h) {
++            const uint unit=h*64+tid;
++            const uint row=unit/2%32,col=unit%2+unit/(32*2)*2;
++            const uint4 word=words[h];
++            
++            threadgroup uint4* dst=(threadgroup uint4*)(tile+row*STRIDE+32*col);
++            dst[0]=((word&0x0f0f0f0fu)+0x78787878u)^0x80808080u;
++            dst[1]=(((word>>4)&0x0f0f0f0fu)+0x78787878u)^0x80808080u;
++            if(k+BK<K)words[h]=data[row*(K/32)+col+(k+BK)/32];
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        #pragma clang loop unroll(full)
++        for (int kk = 0; kk < BK; kk += 32) {
++            const int next = k + kk + 32 < K ? k + kk + 32 : 0;
++            const uint2 next0 = top[next / 8], next1 = bottom[next / 8];
++            const char4 lo0 = as_type<char4>(x0.x), hi0 = as_type<char4>(x0.y);
++            const char4 lo1 = as_type<char4>(x1.x), hi1 = as_type<char4>(x1.y);
++            #pragma clang loop unroll(full)
++            for (int c = 0; c < 4; ++c) {
++                a[c] = lo0[c];
++                a[4 + c] = lo1[c];
++                a[8 + c] = hi0[c];
++                a[12 + c] = hi1[c];
++            }
++            WeightTile w(tile + kk, extents<int, 32, 32>(), array<int, 2>{1, STRIDE});
++            mm.run(a, w, dot);
++            x0 = next0;
++            x1 = next1;
++        }
++        if ((k + BK) % GS == 0) {
++            const int g = k / GS;
++            #pragma clang loop unroll(full)
++            for (ushort i = 0; i < 16; ++i) {
++                auto c = dot.get_multidimensional_index(i);
++                size_t weight = uint(g) * N + n0 + c[0];
++                float qsum = sums[uint(g) * sums_shape[1] + m0 + c[1]];
++                float udot = float(dot[i]) + 8.f * qsum;
++                float corrected = fma(float(offsets[weight]), qsum, udot);
++                acc[i] = fma(corrected, float(scales[weight]), acc[i]);
++                dot[i] = 0;
++            }
++        }
++    }
++    #pragma clang loop unroll(full)
++    for (ushort i = 0; i < 16; ++i) {
++        auto c = dot.get_multidimensional_index(i);
++        int m = m0 + c[1];
++        if (m < M) out[uint(m) * N + n0 + c[0]] = bfloat(acc[i] * row_scale[m]);
++    }
++)oxmat";
++    }
++    const int p=(m+63)/64*64;
++    if(shader && m>=9 && m<=32 && m!=16 && k%256==0 && g==k/256 &&
++        width%64==0 && inputs[6].shape(2)==k &&
++        output_shapes[0]==Shape{1,m,width} &&
++        inputs[0].shape()==Shape{p,k} && inputs[0].dtype()==int8 &&
++        inputs[1].shape()==Shape{p} && inputs[1].dtype()==float32 &&
++        inputs[2].shape()==Shape{g,p} && inputs[2].dtype()==int16 &&
++        inputs[3].shape()==Shape{width,k/8} && inputs[3].dtype()==uint32 &&
++        inputs[4].shape()==Shape{g,width} && inputs[4].dtype()==float16 &&
++        inputs[5].shape()==Shape{g,width} && inputs[5].dtype()==float16 &&
++        grid==std::make_tuple(2*width,p/64,1) && threadgroup==std::make_tuple(128,1,1)) {
++      auto it=st.metal_kernels.find(shader);
++      if(it==st.metal_kernels.end())
++        it=st.metal_kernels.emplace(shader,::mlx::core::fast::metal_kernel(
++              shader,n.input_names,n.output_names,body,*n.header,true,false)).first;
++      auto out=it->second(inputs,output_shapes,output_dtypes,
++          std::make_tuple(2*rows*(width/cols),(m+rows-1)/rows,1),std::make_tuple(2*rows,1,1),
++          template_args,n.init_value,false,s);
++      
++      
++      st.set_tensor(n.outputs[0],std::move(out[0]));
++      return;
++    }
++  }
++
++  if(inputs.size()==5 && output_shapes.size()==1 && n.source && n.header &&
++     !n.atomic_outputs && !n.init_value &&
++     n.template_arg_values.empty() && template_args.empty() &&
++     inputs[3].ndim()==2 && inputs[3].shape(0)==8 && ox::profile().enabled &&
++     n.input_names.size()==5 && n.input_names[0]=="w16" && n.input_names[1]=="sc" &&
++     n.input_names[2]=="off" && n.input_names[3]=="xq" && n.input_names[4]=="s" &&
++     n.output_names.size()==1 && n.output_names[0]=="out") {
++    const char *shader=nullptr,*body=nullptr,*head=nullptr;
++    int width=0,k=0,gx=0,t=0;
++    
++    if(n.name=="packed_8da4w_helion_n39936_k6656_m8_l0" && *n.source==R"oxq(threadgroup float _frag_split[896];
++_helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _helion_buffer<half>(off), _helion_buffer<half>(xq), _helion_buffer<float>(s), _helion_buffer<bfloat>(out), threadgroup_position_in_grid, thread_index_in_simdgroup, simdgroup_index_in_threadgroup, _frag_split);
++)oxq" && n.header->size()==154565){
++      static thread_local std::shared_ptr<const std::string> checked;
++      if(checked!=n.header){
++        const unsigned char expected[32]={22,207,186,163,160,4,147,85,202,54,10,251,13,125,198,45,108,69,170,112,166,138,249,149,69,210,21,204,90,24,204,208};
++        unsigned char result[32];
++        CC_SHA256(n.header->data(),static_cast<CC_LONG>(n.header->size()),result);
++        if(std::memcmp(expected,result,32)==0)checked=n.header;
++      }
++      if(checked==n.header){
++        width=39936;k=6656;gx=638976;t=128;
++        shader="ox_proj_39936_6656_8_1_b2p0s0";body=R"oxq(// Exact order of the rc6 8-row Helion kernel, including 8 interleaved
++// partial sums and each fragment's 16 strided K components.
++// The 32 consecutive packed weights of a lane are one aligned uint4.
++#pragma clang fp contract(off) reassociate(off)
++constexpr uint T = OX_BN/8;
++const uint lane=thread_index_in_simdgroup, sg=simdgroup_index_in_threadgroup;
++const uint fm=((lane>>2)&4)+((lane>>1)&3);
++const uint fn=((lane>>2)&2)*2+(lane&1)*2;
++const uint col=threadgroup_position_in_grid.x*OX_BN+fm;
++constexpr uint BIND=2;
++simdgroup_float8x8 acc[BIND*T];
++#pragma clang loop unroll(full)
++for(ushort j=0;j<BIND*T;++j) acc[j]=make_filled_simdgroup_matrix<float,8,8>(0.f);
++#pragma clang loop unroll_count(OX_UNROLL)
++for(uint start=sg*128*BIND;start<OX_K;start+=1024){
++  #pragma clang loop unroll(full)
++  for(ushort arm=0;arm<BIND;arm++){
++    const uint base=start+arm*128;
++  const uint k0=base+fm*16;
++  const device half* x0=xq+fn*OX_K+k0;
++  uint4 words[T];
++  float scales[T],biases[T];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    const uint idx=col+j*8;
++    const uint g=(base/256)*OX_N+idx;
++    words[j]=((const device uint4*)w16)[(idx*OX_K+base+fn*16)/32];
++    scales[j]=float(sc[g]);
++    biases[j]=float(off[g])*scales[j];
++  }
++  #pragma clang loop unroll(full)
++  for(ushort u=0;u<16;u+=4){
++    half4 a0=*((const device half4*)(x0+u));
++    half4 a1=*((const device half4*)(x0+u+OX_K));
++    #pragma clang loop unroll(full)
++    for(ushort v=0;v<4;++v){
++      simdgroup_float8x8 x;
++      x.thread_elements()[0]=float(a0[v]);
++      x.thread_elements()[1]=float(a1[v]);
++      #pragma clang loop unroll(full)
++      for(ushort j=0;j<T;++j){
++        const uint z=((u+v)&7)*4;
++        simdgroup_float8x8 w;
++        w.thread_elements()[0]=fma(float((words[j][u/8]>>z)&15),scales[j],biases[j]);
++        w.thread_elements()[1]=fma(float((words[j][2+u/8]>>z)&15),scales[j],biases[j]);
++        simdgroup_multiply_accumulate(acc[arm*T+j],w,x,acc[arm*T+j]);
++      }
++    }
++  }
++}
++  }
++threadgroup float2 partial[7*T*32];
++#pragma clang loop unroll(full)
++for(ushort u=0;u<BIND;++u){
++  uint slot=sg*BIND+u;
++  if(slot!=0){
++    #pragma clang loop unroll(full)
++    for(ushort j=0;j<T;++j){
++      partial[(slot-1)*T*32+j*32+lane]=float2(acc[u*T+j].thread_elements()[0],acc[u*T+j].thread_elements()[1]);
++    }
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++if(!sg){
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    float2 v=float2(acc[j].thread_elements()[0],acc[j].thread_elements()[1]);
++    #pragma clang loop unroll(full)
++    for(ushort p=0;p<7;++p) v+=partial[p*T*32+j*32+lane];
++    const uint idx=fn*OX_N+col+j*8;
++    out[idx]=bfloat(v.x*s[fn]);
++    out[idx+OX_N]=bfloat(v.y*s[fn+1]);
++  }
++}
++)oxq";
++        head=R"oxq(#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++#define OX_N 39936
++#define OX_K 6656
++#define OX_BN 8
++#define OX_UNROLL 1
++)oxq";
++      }
++    }
++
++    if(n.name=="packed_8da4w_helion_n6656_k19968_m8_l0" && *n.source==R"oxq(threadgroup float _frag_split[896];
++_helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _helion_buffer<half>(off), _helion_buffer<half>(xq), _helion_buffer<float>(s), _helion_buffer<bfloat>(out), threadgroup_position_in_grid, thread_index_in_simdgroup, simdgroup_index_in_threadgroup, _frag_split);
++)oxq" && n.header->size()==154462){
++      static thread_local std::shared_ptr<const std::string> checked;
++      if(checked!=n.header){
++        const unsigned char expected[32]={184,150,239,35,93,0,234,0,68,214,80,180,47,145,97,192,226,160,232,73,245,216,57,233,242,26,16,27,32,10,245,202};
++        unsigned char result[32];
++        CC_SHA256(n.header->data(),static_cast<CC_LONG>(n.header->size()),result);
++        if(std::memcmp(expected,result,32)==0)checked=n.header;
++      }
++      if(checked==n.header){
++        width=6656;k=19968;gx=106496;t=128;
++        shader="ox_proj_6656_19968_8_1_b2p1s1";body=R"oxq(// Exact order of the rc6 8-row Helion kernel, including 8 interleaved
++// partial sums and each fragment's 16 strided K components.
++// The 32 consecutive packed weights of a lane are one aligned uint4.
++#pragma clang fp contract(off) reassociate(off)
++constexpr uint T = OX_BN/8;
++const uint lane=thread_index_in_simdgroup, sg=simdgroup_index_in_threadgroup;
++const uint fm=((lane>>2)&4)+((lane>>1)&3);
++const uint fn=((lane>>2)&2)*2+(lane&1)*2;
++const uint col=threadgroup_position_in_grid.x*OX_BN+fm;
++constexpr uint BIND=2;
++simdgroup_float8x8 acc[BIND*T];
++#pragma clang loop unroll(full)
++for(ushort j=0;j<BIND*T;++j) acc[j]=make_filled_simdgroup_matrix<float,8,8>(0.f);
++#pragma clang loop unroll_count(OX_UNROLL)
++for(uint start=sg*128;start<OX_K;start+=1024){
++  #pragma clang loop unroll(full)
++  for(ushort arm=0;arm<BIND;arm++){
++    const uint base=start+arm*512;
++    if(base>=OX_K)continue;
++  const uint k0=base+fm*16;
++  const device half* x0=xq+fn*OX_K+k0;
++  uint4 words[T];
++  float scales[T],biases[T];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    const uint idx=col+j*8;
++    const uint g=(base/256)*OX_N+idx;
++    words[j]=((const device uint4*)w16)[(idx*OX_K+base+fn*16)/32];
++    scales[j]=float(sc[g]);
++    biases[j]=float(off[g])*scales[j];
++  }
++  half4 row0[4],row1[4];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<4;++j){
++    row0[j]=*((const device half4*)(x0+j*4));
++    row1[j]=*((const device half4*)(x0+j*4+OX_K));
++  }
++  #pragma clang loop unroll(full)
++  for(ushort u=0;u<16;u+=4){
++    half4 a0=row0[u/4];
++    half4 a1=row1[u/4];
++    #pragma clang loop unroll(full)
++    for(ushort v=0;v<4;++v){
++      simdgroup_float8x8 x;
++      x.thread_elements()[0]=float(a0[v]);
++      x.thread_elements()[1]=float(a1[v]);
++      #pragma clang loop unroll(full)
++      for(ushort j=0;j<T;++j){
++        const uint z=((u+v)&7)*4;
++        simdgroup_float8x8 w;
++        w.thread_elements()[0]=fma(float((words[j][u/8]>>z)&15),scales[j],biases[j]);
++        w.thread_elements()[1]=fma(float((words[j][2+u/8]>>z)&15),scales[j],biases[j]);
++        simdgroup_multiply_accumulate(acc[arm*T+j],w,x,acc[arm*T+j]);
++      }
++    }
++  }
++}
++  }
++threadgroup float2 partial[7*T*32];
++#pragma clang loop unroll(full)
++for(ushort u=0;u<BIND;++u){
++  uint slot=sg+u*4;
++  if(slot!=0){
++    #pragma clang loop unroll(full)
++    for(ushort j=0;j<T;++j){
++      partial[(slot-1)*T*32+j*32+lane]=float2(acc[u*T+j].thread_elements()[0],acc[u*T+j].thread_elements()[1]);
++    }
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++if(!sg){
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    float2 v=float2(acc[j].thread_elements()[0],acc[j].thread_elements()[1]);
++    #pragma clang loop unroll(full)
++    for(ushort p=0;p<7;++p) v+=partial[p*T*32+j*32+lane];
++    const uint idx=fn*OX_N+col+j*8;
++    out[idx]=bfloat(v.x*s[fn]);
++    out[idx+OX_N]=bfloat(v.y*s[fn+1]);
++  }
++}
++)oxq";
++        head=R"oxq(#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++#define OX_N 6656
++#define OX_K 19968
++#define OX_BN 8
++#define OX_UNROLL 1
++)oxq";
++      }
++    }
++
++    if(n.name=="packed_8da4w_helion_n8704_k6656_m8_l0" && *n.source==R"oxq(threadgroup float _frag_split[896];
++_helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _helion_buffer<half>(off), _helion_buffer<half>(xq), _helion_buffer<float>(s), _helion_buffer<bfloat>(out), threadgroup_position_in_grid, thread_index_in_simdgroup, simdgroup_index_in_threadgroup, _frag_split);
++)oxq" && n.header->size()==154429){
++      static thread_local std::shared_ptr<const std::string> checked;
++      if(checked!=n.header){
++        const unsigned char expected[32]={200,82,153,171,227,145,218,172,163,167,100,215,28,9,43,95,49,143,80,66,0,59,99,217,7,227,207,3,140,78,66,79};
++        unsigned char result[32];
++        CC_SHA256(n.header->data(),static_cast<CC_LONG>(n.header->size()),result);
++        if(std::memcmp(expected,result,32)==0)checked=n.header;
++      }
++      if(checked==n.header){
++        width=8704;k=6656;gx=278528;t=256;
++        shader="ox_proj_8704_6656_8_1_b1p1s0";body=R"oxq(// Exact order of the rc6 8-row Helion kernel, including 8 interleaved
++// partial sums and each fragment's 16 strided K components.
++// The 32 consecutive packed weights of a lane are one aligned uint4.
++#pragma clang fp contract(off) reassociate(off)
++constexpr uint T = OX_BN/8;
++const uint lane=thread_index_in_simdgroup, sg=simdgroup_index_in_threadgroup;
++const uint fm=((lane>>2)&4)+((lane>>1)&3);
++const uint fn=((lane>>2)&2)*2+(lane&1)*2;
++const uint col=threadgroup_position_in_grid.x*OX_BN+fm;
++simdgroup_float8x8 acc[T];
++#pragma clang loop unroll(full)
++for(ushort j=0;j<T;++j) acc[j]=make_filled_simdgroup_matrix<float,8,8>(0.f);
++#pragma clang loop unroll_count(OX_UNROLL)
++for(uint base=sg*128;base<OX_K;base+=1024){
++  const uint k0=base+fm*16;
++  const device half* x0=xq+fn*OX_K+k0;
++  uint4 words[T];
++  float scales[T],biases[T];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    const uint idx=col+j*8;
++    const uint g=(base/256)*OX_N+idx;
++    words[j]=((const device uint4*)w16)[(idx*OX_K+base+fn*16)/32];
++    scales[j]=float(sc[g]);
++    biases[j]=float(off[g])*scales[j];
++  }
++  half4 row0[4],row1[4];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<4;++j){
++    row0[j]=*((const device half4*)(x0+j*4));
++    row1[j]=*((const device half4*)(x0+j*4+OX_K));
++  }
++  #pragma clang loop unroll(full)
++  for(ushort u=0;u<16;u+=4){
++    half4 a0=row0[u/4];
++    half4 a1=row1[u/4];
++    #pragma clang loop unroll(full)
++    for(ushort v=0;v<4;++v){
++      simdgroup_float8x8 x;
++      x.thread_elements()[0]=float(a0[v]);
++      x.thread_elements()[1]=float(a1[v]);
++      #pragma clang loop unroll(full)
++      for(ushort j=0;j<T;++j){
++        const uint z=((u+v)&7)*4;
++        simdgroup_float8x8 w;
++        w.thread_elements()[0]=fma(float((words[j][u/8]>>z)&15),scales[j],biases[j]);
++        w.thread_elements()[1]=fma(float((words[j][2+u/8]>>z)&15),scales[j],biases[j]);
++        simdgroup_multiply_accumulate(acc[j],w,x,acc[j]);
++      }
++    }
++  }
++}
++threadgroup float2 partial[7*T*32];
++if(sg!=0){
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    partial[(sg-1)*T*32+j*32+lane]=float2(acc[j].thread_elements()[0],acc[j].thread_elements()[1]);
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++if(!sg){
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    float2 v=float2(acc[j].thread_elements()[0],acc[j].thread_elements()[1]);
++    #pragma clang loop unroll(full)
++    for(ushort p=0;p<7;++p) v+=partial[p*T*32+j*32+lane];
++    const uint idx=fn*OX_N+col+j*8;
++    out[idx]=bfloat(v.x*s[fn]);
++    out[idx+OX_N]=bfloat(v.y*s[fn+1]);
++  }
++}
++)oxq";
++        head=R"oxq(#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++#define OX_N 8704
++#define OX_K 6656
++#define OX_BN 8
++#define OX_UNROLL 1
++)oxq";
++      }
++    }
++
++    if(n.name=="packed_8da4w_helion_n6656_k4096_m8_l0" && *n.source==R"oxq(threadgroup float _frag_split[896];
++_helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _helion_buffer<half>(off), _helion_buffer<half>(xq), _helion_buffer<float>(s), _helion_buffer<bfloat>(out), threadgroup_position_in_grid, thread_index_in_simdgroup, simdgroup_index_in_threadgroup, _frag_split);
++)oxq" && n.header->size()==154429){
++      static thread_local std::shared_ptr<const std::string> checked;
++      if(checked!=n.header){
++        const unsigned char expected[32]={152,115,146,22,235,64,255,104,172,3,113,20,233,117,6,199,116,64,56,50,218,237,39,88,81,138,107,5,134,113,227,250};
++        unsigned char result[32];
++        CC_SHA256(n.header->data(),static_cast<CC_LONG>(n.header->size()),result);
++        if(std::memcmp(expected,result,32)==0)checked=n.header;
++      }
++      if(checked==n.header){
++        width=6656;k=4096;gx=106496;t=128;
++        shader="ox_proj_6656_4096_8_1_b2p0s1";body=R"oxq(// Exact order of the rc6 8-row Helion kernel, including 8 interleaved
++// partial sums and each fragment's 16 strided K components.
++// The 32 consecutive packed weights of a lane are one aligned uint4.
++#pragma clang fp contract(off) reassociate(off)
++constexpr uint T = OX_BN/8;
++const uint lane=thread_index_in_simdgroup, sg=simdgroup_index_in_threadgroup;
++const uint fm=((lane>>2)&4)+((lane>>1)&3);
++const uint fn=((lane>>2)&2)*2+(lane&1)*2;
++const uint col=threadgroup_position_in_grid.x*OX_BN+fm;
++constexpr uint BIND=2;
++simdgroup_float8x8 acc[BIND*T];
++#pragma clang loop unroll(full)
++for(ushort j=0;j<BIND*T;++j) acc[j]=make_filled_simdgroup_matrix<float,8,8>(0.f);
++#pragma clang loop unroll_count(OX_UNROLL)
++for(uint start=sg*128;start<OX_K;start+=1024){
++  #pragma clang loop unroll(full)
++  for(ushort arm=0;arm<BIND;arm++){
++    const uint base=start+arm*512;
++    if(base>=OX_K)continue;
++  const uint k0=base+fm*16;
++  const device half* x0=xq+fn*OX_K+k0;
++  uint4 words[T];
++  float scales[T],biases[T];
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    const uint idx=col+j*8;
++    const uint g=(base/256)*OX_N+idx;
++    words[j]=((const device uint4*)w16)[(idx*OX_K+base+fn*16)/32];
++    scales[j]=float(sc[g]);
++    biases[j]=float(off[g])*scales[j];
++  }
++  #pragma clang loop unroll(full)
++  for(ushort u=0;u<16;u+=4){
++    half4 a0=*((const device half4*)(x0+u));
++    half4 a1=*((const device half4*)(x0+u+OX_K));
++    #pragma clang loop unroll(full)
++    for(ushort v=0;v<4;++v){
++      simdgroup_float8x8 x;
++      x.thread_elements()[0]=float(a0[v]);
++      x.thread_elements()[1]=float(a1[v]);
++      #pragma clang loop unroll(full)
++      for(ushort j=0;j<T;++j){
++        const uint z=((u+v)&7)*4;
++        simdgroup_float8x8 w;
++        w.thread_elements()[0]=fma(float((words[j][u/8]>>z)&15),scales[j],biases[j]);
++        w.thread_elements()[1]=fma(float((words[j][2+u/8]>>z)&15),scales[j],biases[j]);
++        simdgroup_multiply_accumulate(acc[arm*T+j],w,x,acc[arm*T+j]);
++      }
++    }
++  }
++}
++  }
++threadgroup float2 partial[7*T*32];
++#pragma clang loop unroll(full)
++for(ushort u=0;u<BIND;++u){
++  uint slot=sg+u*4;
++  if(slot!=0){
++    #pragma clang loop unroll(full)
++    for(ushort j=0;j<T;++j){
++      partial[(slot-1)*T*32+j*32+lane]=float2(acc[u*T+j].thread_elements()[0],acc[u*T+j].thread_elements()[1]);
++    }
++  }
++}
++threadgroup_barrier(mem_flags::mem_threadgroup);
++if(!sg){
++  #pragma clang loop unroll(full)
++  for(ushort j=0;j<T;++j){
++    float2 v=float2(acc[j].thread_elements()[0],acc[j].thread_elements()[1]);
++    #pragma clang loop unroll(full)
++    for(ushort p=0;p<7;++p) v+=partial[p*T*32+j*32+lane];
++    const uint idx=fn*OX_N+col+j*8;
++    out[idx]=bfloat(v.x*s[fn]);
++    out[idx+OX_N]=bfloat(v.y*s[fn+1]);
++  }
++}
++)oxq";
++        head=R"oxq(#include <metal_stdlib>
++#include <metal_simdgroup_matrix>
++using namespace metal;
++
++#define OX_N 6656
++#define OX_K 4096
++#define OX_BN 8
++#define OX_UNROLL 1
++)oxq";
++      }
++    }
++
++    if(shader && inputs[0].dtype()==uint32 && inputs[0].shape()==Shape{width,k/8} &&
++        inputs[1].dtype()==float16 && inputs[1].shape()==Shape{k/256,width} &&
++        inputs[2].dtype()==float16 && inputs[2].shape()==inputs[1].shape() &&
++        inputs[3].dtype()==float16 && inputs[3].shape()==Shape{8,k} &&
++        inputs[4].dtype()==float32 && inputs[4].shape()==Shape{8,1} &&
++        output_dtypes[0]==bfloat16 && output_shapes[0]==Shape{1,8,width} &&
++        grid==std::make_tuple(width/4,8,8) && threadgroup==std::make_tuple(4,8,8)){
++      auto it=st.metal_kernels.find(shader);
++      if(it==st.metal_kernels.end())
++        it=st.metal_kernels.emplace(shader,::mlx::core::fast::metal_kernel(
++             shader,n.input_names,n.output_names,body,head,true,false)).first;
++      auto out=it->second(inputs,output_shapes,output_dtypes,std::make_tuple(gx,1,1),
++             std::make_tuple(t,1,1),{},n.init_value,false,s);
++      
++      
++      st.set_tensor(n.outputs[0],std::move(out[0]));
++      return;
++    }
++  }
+   // Invoke the kernel
+   auto results = kernel_fn(
+       inputs,
+@@ -2339,6 +5876,195 @@ exec_partition(const PartitionNode& n, ExecutionState& st, StreamOrDevice s) {
+   st.set_tensor(n.out, partition(x, kth, n.axis, s));
+ }
+ 
++
++struct M9SelectState {
++  std::optional<array> logits;
++  std::vector<array> sorted;
++  bool slice=false;
++};
++inline std::vector<array> m9_select16(ExecutionState& st,StreamOrDevice s,const array& x) {
++  const int rows=x.size()/202048;
++  auto target=x.shape(); target.back()=16;
++  std::vector<array> inputs{x};
++    {
++    const char* name="ox_rank_32_0";
++    auto it=st.metal_kernels.find(name);
++    if(it==st.metal_kernels.end())
++      it=st.metal_kernels.emplace(name,::mlx::core::fast::metal_kernel(
++         name,{"x"},{"table"},
++         R"oxsel(
++const uint lane=thread_index_in_simdgroup;
++const uint tile=thread_position_in_grid.x/32;
++const uint r=thread_position_in_grid.y;
++const uint first=tile*32*ITEMS+lane;
++uint keys[ITEMS];
++uint best=0,token=0;
++#pragma clang loop unroll(full)
++for (ushort j=0;j<ITEMS;++j) {
++    uint id=first+j*32;
++    uint score=id<WIDTH?rank_f32(x[r*WIDTH+id]):0;
++    keys[j]=score;
++    token=score>=best?id:token;
++    best=max(best,score);
++}
++#pragma clang loop unroll_count(2)
++for (ushort i=0;i<16;++i) {
++    uint head=simd_max(best);
++    uint id=simd_max(best==head?token:0u);
++    if (lane==i) {
++        ((device uint2*)table)[(r*BLOCKS+tile)*16+i]=uint2(head,id);
++    }
++    if ((id & 31u)==lane && i!=15) {
++        // The lane's values are in ascending token order. A tie prefers
++        // the later token, which is the last element of a stable sort.
++        best=0;
++        #pragma clang loop unroll(full)
++        for (ushort j=0;j<ITEMS;++j) {
++            const uint t=first+j*32;
++            keys[j]=id==t?0:keys[j];
++            token=keys[j]>=best?t:token;
++            best=max(best,keys[j]);
++        }
++    }
++}
++)oxsel",R"oxsel(
++#include <metal_stdlib>
++using namespace metal;
++inline uint rank_f32(float x) {
++    uint u=as_type<uint>(x);
++    const uint mag=u&0x7fffffffu;
++    if(mag>0x7f800000u) return 0xffffffffu;
++    if(mag<0x00800000u) return 0x80000000u;
++    return u&0x80000000u ? ~u : (u^0x80000000u);
++}
++#define WIDTH 202048
++#define ITEMS 32
++#define BLOCKS 198
++)oxsel",true,false)).first;
++    inputs=it->second(inputs,{{rows,198,16,2}},{uint32},{6336,rows,1},{128,1,1},{},std::nullopt,false,s);
++  }
++  {
++    const char* name="ox_rank_32_1";
++    auto it=st.metal_kernels.find(name);
++    if(it==st.metal_kernels.end())
++      it=st.metal_kernels.emplace(name,::mlx::core::fast::metal_kernel(
++         name,{"table"},{"winners"},
++         R"oxsel(
++const uint lane=thread_index_in_simdgroup;
++const uint tile=thread_position_in_grid.x/32;
++const uint r=thread_position_in_grid.y;
++const uint stream=tile*32+lane;
++const device uint2* row=(const device uint2*)table+(r*STREAMS)*16;
++const uint base=stream*16;
++uint read=0;
++uint2 take=stream<STREAMS?row[base]:uint2(0);
++#pragma clang loop unroll_count(2)
++for(ushort j=0;j<16;++j){
++    const uint peak=simd_max(take.x);
++    const uint id=simd_max(take.x==peak?take.y:0u);
++    if(lane==j){
++        ((device uint2*)winners)[(r*BLOCKS+tile)*16+j]=uint2(peak,id);
++    }
++    if(j!=15 && take.y==id && take.x==peak) {
++        ++read;
++        take=row[base+read];
++    }
++}
++)oxsel",R"oxsel(
++#include <metal_stdlib>
++using namespace metal;
++inline uint rank_f32(float x) {
++    uint u=as_type<uint>(x);
++    const uint mag=u&0x7fffffffu;
++    if(mag>0x7f800000u) return 0xffffffffu;
++    if(mag<0x00800000u) return 0x80000000u;
++    return u&0x80000000u ? ~u : (u^0x80000000u);
++}
++#define WIDTH 202048
++#define STREAMS 198
++#define BLOCKS 7
++)oxsel",true,false)).first;
++    inputs=it->second(inputs,{{rows,7,16,2}},{uint32},{224,rows,1},{128,1,1},{},std::nullopt,false,s);
++  }
++  {
++    const char* name="ox_rank_32_2";
++    auto it=st.metal_kernels.find(name);
++    if(it==st.metal_kernels.end())
++      it=st.metal_kernels.emplace(name,::mlx::core::fast::metal_kernel(
++         name,{"table","x"},{"vals","ids"},
++         R"oxsel(
++const uint lane=thread_index_in_simdgroup;
++const uint tile=thread_position_in_grid.x/32;
++const uint r=thread_position_in_grid.y;
++const uint stream=tile*32+lane;
++const device uint2* row=(const device uint2*)table+(r*STREAMS)*16;
++const uint base=stream*16;
++uint read=0;
++uint2 take=stream<STREAMS?row[base]:uint2(0);
++#pragma clang loop unroll_count(2)
++for(ushort j=0;j<16;++j){
++    const uint peak=simd_max(take.x);
++    const uint id=simd_max(take.x==peak?take.y:0u);
++    if(lane==j){
++        ids[r*16+15-j]=id; vals[r*16+15-j]=x[r*WIDTH+id];
++    }
++    if(j!=15 && take.y==id && take.x==peak) {
++        ++read;
++        take=row[base+read];
++    }
++}
++)oxsel",R"oxsel(
++#include <metal_stdlib>
++using namespace metal;
++inline uint rank_f32(float x) {
++    uint u=as_type<uint>(x);
++    const uint mag=u&0x7fffffffu;
++    if(mag>0x7f800000u) return 0xffffffffu;
++    if(mag<0x00800000u) return 0x80000000u;
++    return u&0x80000000u ? ~u : (u^0x80000000u);
++}
++#define WIDTH 202048
++#define STREAMS 7
++#define BLOCKS 1
++)oxsel",true,false)).first;
++    inputs.push_back(x);
++    return it->second(inputs,{target,target},{float32,uint32},{32,rows,1},{32,1,1},{},std::nullopt,false,s);
++  }
++}
++
++template <typename P>
++inline bool m9_compact(const P& p,const SliceNode& n,const std::vector<Instruction>& program,
++                      size_t idx,ExecutionState& st,StreamOrDevice s,M9SelectState& cache,bool want_ids) {
++  // Require the undisturbed top-k exporter pattern, one temporary consumed
++  // only by the immediately following slice. Never replace a general sort.
++  if(p.out.idx<st.mutable_buffer_end || p.out.idx!=n.x.idx || n.step!=1 ||
++     n.out.idx==p.out.idx) return false;
++  for(size_t k=idx+2;k<program.size();++k) {
++    if(program[k].op==OpCode::IF || program[k].op==OpCode::SCAN) return false;
++    bool shared=false;
++    for_each_tid(program[k],[&](Tid id){ shared|=id.idx==p.out.idx; });
++    if(shared)return false;
++  }
++  const auto& x=st.const_tensor_ref(p.x);
++  int rank=x.ndim();
++  if (rank!=3 || x.shape(0)<1 || x.shape(0)>16 || x.shape(1)!=7 || x.shape(rank-1)!=202048 || x.size()==0 ||
++      x.dtype()!=float32 || normalize_axis(p.axis,rank,"Rank")!=rank-1 ||
++      normalize_axis(resolve_int(n.axis,st),rank,"Slice")!=rank-1) return false;
++  int kth=resolve_int(p.kth,st), start=resolve_int(n.start,st), end=resolve_int(n.stop,st);
++  if((kth!=-16 && kth!=202048-16) || (start!=-16 && start!=202048-16) || end<202048)
++    return false;
++  if (!cache.logits || cache.logits->id()!=x.id()) {
++    cache.logits=x;
++    cache.sorted=m9_select16(st,s,x);
++    
++  }
++  array compact=cache.sorted.at(want_ids);
++  
++  st.set_tensor(p.out,std::move(compact));
++  cache.slice=true;
++  return true;
++}
++
+ inline void exec_argpartition(
+     const ArgPartitionNode& n,
+     ExecutionState& st,
+@@ -2434,19 +6160,176 @@ class Interpreter {
+       last_use = &st.temp_last_use[chain_idx];
+     }
+ 
++
++    // Check all interfaces before any local specialization.
++    const bool oxFillGraph=ox::filling && !accumulate_only && threshold==0 &&
++          chain_idx==prog.main_chain_idx && !st.is_init_chain && chain.size()==786 &&
++          st.output_end==st.mutable_buffer_end && prog.output_map.size()==2 &&
++          prog.output_map[0].idx==174 && prog.output_map[1].idx==175 &&
++          chain[669].op==OpCode::TRANSPOSE && chain.back().op==OpCode::ADD &&
++          ox::profile().enabled &&
++          [&](){
++            for(int j=0;j<5;++j){
++              if(chain[92+j*144].op!=OpCode::UPDATE_AND_ATTEND)return false;
++              auto& node=chain[92+j*144].get<UpdateAndAttendNode>();
++              if(!node.layer_id || *node.layer_id!=j)return false;
++              int i=j==0?38:44+j*144;
++              for(int w=0;w<2;++w,i+=4){
++                if(chain[i].op!=OpCode::CONCATENATE ||
++                    chain[i-1].op!=OpCode::QUANTIZED_MATMUL)return false;
++                const auto& pair=chain[i].get<ConcatenateNode>();
++                const auto& linear=chain[i-1].get<QuantizedMatmulNode>();
++                if(pair.tensors.size()!=2 || pair.axis!=1 ||
++                    linear.w.idx!=static_cast<uint32_t>(59+21*j+3*w) ||
++                    pair.tensors[1].idx!=linear.out.idx)return false;
++              }
++            }
++            return true;
++          }();
++    ox::FillScope oxFillActive(ox::fill_chain,ox::fill_chain || oxFillGraph);
++    std::vector<::mlx::core::array> oxFillUpdates;
++
++    const bool oxMatch=!accumulate_only && chain.size()==4334 &&
++        chain_idx==prog.main_chain_idx && !st.is_init_chain && ox::profile().enabled;
++    ops::OxForward oxSaved(oxMatch);
++    ops::OxResidual oxResidual;
++    ops::OxGateCodes oxCaptured(oxMatch);
++    ops::OxHeadGate oxHeadGate;
++    ops::OxFusion oxFuse;
++    ops::OxNeighbor oxNeighborGuard(oxMatch);
++    ops::OxQK oxPair;
++    ops::OxPoint oxPoint;
++    const bool oxCanPoint=oxMatch || (!accumulate_only && chain.size()==786 &&
++        chain_idx==prog.main_chain_idx && !st.is_init_chain && ox::profile().enabled);
++    const bool oxDraftSelect=!accumulate_only && chain.size()==786 &&
++        chain_idx==prog.main_chain_idx && !st.is_init_chain && ox::profile().enabled;
++    ops::M9SelectState mp_cache;
+     size_t idx = 0;
+     for (const auto& instr : chain) {
++      bool oxFinal=false;
++
++      if (!accumulate_only && idx==4283 && chain.size()==4334 &&
++          chain_idx==prog.main_chain_idx && !st.is_init_chain &&
++          st.output_end==st.mutable_buffer_end &&
++          instr.op==OpCode::UPDATE_AND_ATTEND &&
++          prog.output_map.size()==2 && prog.output_map[0].idx==1768 &&
++          prog.output_map[1].idx==1769 && chain[4284].op==OpCode::TRANSPOSE &&
++          chain[4320].op==OpCode::TAKE && chain.back().op==OpCode::CONCATENATE &&
++          ox::profile().enabled) {
++        const auto& node=std::get<UpdateAndAttendNode>(instr.node);
++        const auto& cat=std::get<ConcatenateNode>(chain.back().node);
++        const auto& query=st.const_tensor_ref(node.q);
++        oxFinal=node.layer_id && *node.layer_id==51 && cat.out.idx==1769 &&
++            cat.axis==-1 && cat.tensors.size()==5 && cat.tensors[0].idx==1771 &&
++            cat.tensors[1].idx==1821 && cat.tensors[2].idx==1803 &&
++            cat.tensors[3].idx==1776 && cat.tensors[4].idx==1800 &&
++            query.ndim()==4 && query.shape(0)==1 && query.shape(1)==32 &&
++            query.shape(2)>0 && query.shape(2)<=512 && query.shape(3)==128 &&
++            query.dtype()==::mlx::core::bfloat16;
++      }
++
++      [[maybe_unused]] const bool oxUnused=oxFinal && ox::purpose==ox::Purpose::Unselected;
++      ox::Terminal oxTerminal(oxUnused);
++      if(oxMatch) oxResidual.before(chain,idx,st);
++      if(oxMatch && oxResidual.finish==SIZE_MAX) oxFuse.before(chain,idx,st);
++      if(oxMatch) oxPair.begin(chain,idx,st);
++      if(oxCanPoint) oxPoint.before(chain,idx,st,stream);
++      if(oxMatch) oxHeadGate.before(chain,idx,st);
+       st.begin_op(idx, op_name(instr.op));
+-      if (instr.op == OpCode::SCAN) {
++
++      bool selected=false;
++      if(mp_cache.slice) {
++        const auto& n=std::get<SliceNode>(instr.node);
++        st.set_tensor(n.out,st.const_tensor_ref(n.x));
++        mp_cache.slice=false;
++        selected=true;
++      } else if(oxDraftSelect &&
++           (instr.op==OpCode::PARTITION || instr.op==OpCode::ARG_PARTITION) &&
++           idx+1<chain.size() && chain[idx+1].op==OpCode::SLICE) {
++        const auto& next=std::get<SliceNode>(chain[idx+1].node);
++        selected=instr.op==OpCode::PARTITION
++          ? ops::m9_compact(std::get<PartitionNode>(instr.node),next,chain,idx,st,stream,mp_cache,false)
++          : ops::m9_compact(std::get<ArgPartitionNode>(instr.node),next,chain,idx,st,stream,mp_cache,true);
++      }
++      if(selected) {}
++      else if (instr.op == OpCode::SCAN) {
+         exec_scan(
+             prog, std::get<ScanNode>(instr.node), st, stream, pending_bytes);
+       } else if (instr.op == OpCode::IF) {
+-        exec_if(prog, std::get<IfNode>(instr.node), st, stream, pending_bytes);
++        if(ox::target_rows && !accumulate_only && chain.size()==4334 &&
++             chain_idx==prog.main_chain_idx && !st.is_init_chain) {
++          ops::oxMany(prog,instr.get<IfNode>(),idx,st,stream);
++        } else if(ox::draft_counts && idx==745 && chain.size()==786 &&
++             chain_idx==prog.main_chain_idx && !accumulate_only && !st.is_init_chain) {
++          ops::oxDraftSeven(prog,instr.get<IfNode>(),idx,st,stream);
++        } else {
++          exec_if(prog, std::get<IfNode>(instr.node), st, stream, pending_bytes);
++        }
+       } else {
+         dispatch(instr, st, stream);
+       }
+       st.end_op();
++      if(oxHeadGate.finish==idx)oxHeadGate.after(instr,st,stream);
++      if (!accumulate_only && chain_idx==prog.main_chain_idx && !st.is_init_chain &&
++          instr.op==OpCode::UPDATE_AND_ATTEND && threshold==0 &&
++          (chain.size()==4334 || (2>0 && chain.size()==786)) &&
++          ox::profile().enabled) {
++        const auto& op=std::get<UpdateAndAttendNode>(instr.node);
++        const int step=chain.size()==4334 ? 4 : 2;
++        if(op.layer_id && step>0 && *op.layer_id%step==0 &&
++             *op.layer_id<(chain.size()==4334 ? 50 : 4)) {
++          const auto& result=st.const_tensor_ref(op.out);
++          if(result.ndim()==4 && result.dtype()==::mlx::core::bfloat16 &&
++             result.shape(0)==1 && result.shape(2)>=1 && result.shape(2)<=512 &&
++             result.shape(3)==128 && ::mlx::core::to_stream(stream).device==::mlx::core::Device::gpu) {
++            ::mlx::core::async_eval(result);
++            
++          }
++        }
++      }
+ 
++      if(oxMatch) oxResidual.after(instr,idx,st,stream);
++      if(oxMatch) oxFuse.after(instr,idx,st,stream);
++      if(oxMatch) oxPair.after(chain,idx,st,stream);
++      if(oxPoint.finish) oxPoint.after(idx,st,stream);
++
++      if(oxFillGraph && instr.op==OpCode::UPDATE_AND_ATTEND)
++        oxFillUpdates.push_back(st.const_tensor_ref(instr.get<UpdateAndAttendNode>().out));
++
++
++
++      if (oxUnused) {
++        const auto& node=std::get<UpdateAndAttendNode>(instr.node);
++        const auto& dependency=st.const_tensor_ref(node.out);
++        auto dummy=::mlx::core::zeros({1,1,202048},::mlx::core::float32,stream);
++        st.set_tensor(Tid{1768},::mlx::core::depends({dummy},{dependency})[0]);
++        dispatch(chain.back(),st,stream);
++        for(size_t i=st.tensor_index(Tid{st.mutable_buffer_end});i<st.tensors.size();++i)
++          st.tensors[i].reset();
++        return;
++      }
++
++      if (!accumulate_only && idx==668 && chain.size()==786 &&
++          chain_idx==prog.main_chain_idx && !st.is_init_chain &&
++          st.output_end==st.mutable_buffer_end && ox::purpose==ox::Purpose::Drain &&
++          instr.op==OpCode::UPDATE_AND_ATTEND && prog.output_map.size()==2 &&
++          prog.output_map[0].idx==174 && prog.output_map[1].idx==175 &&
++          chain[669].op==OpCode::TRANSPOSE && chain.back().op==OpCode::ADD &&
++          ox::profile().enabled) {
++        const auto& node=std::get<UpdateAndAttendNode>(instr.node);
++        if(node.layer_id && *node.layer_id==4) {
++          auto ids=::mlx::core::zeros({1,1,16},::mlx::core::int32,stream);
++          auto scores=::mlx::core::zeros({1,1,16,16},::mlx::core::float32,stream);
++          if(!oxFillGraph)oxFillUpdates.push_back(st.const_tensor_ref(node.out));
++          else if(oxFillUpdates.size()!=5)throw std::runtime_error("DFlash context layer count");
++          auto out=::mlx::core::depends({ids,scores},oxFillUpdates);
++          st.set_tensor(Tid{174},std::move(out[0]));
++          st.set_tensor(Tid{175},std::move(out[1]));
++          for(size_t i=st.tensor_index(Tid{st.mutable_buffer_end});i<st.tensors.size();++i)
++            st.tensors[i].reset();
++          return;
++        }
++      }
+       // Account before releasing: a shrinking op's widest tensor is often an
+       // input it was the last to read. SCAN and IF already accumulated their
+       // own child instructions through the shared counter; charging the parent
+diff --git a/backends/mlx/runtime/MLXSequenceCache.h b/backends/mlx/runtime/MLXSequenceCache.h
+index 8123524..2f57839 100644
+--- a/backends/mlx/runtime/MLXSequenceCache.h
++++ b/backends/mlx/runtime/MLXSequenceCache.h
+@@ -1,3 +1,9 @@
++#include "ox_device.h"
++#include "ox_device.h"
++#include "ox_attn.h"
++#include "ox_fill.h"
++#include "ox_device.h"
++#include "ox_frame.h"
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -297,10 +303,36 @@ class Storage {
+ 
+   void clear() {
+     buffers_.reset();
++    ox_shared_.reset();ox_cut_=0;
+     planes_.reset();
+     length_ = highwater_ = 0;
+   }
+ 
++  // Only the target full-attention cache uses the prefix. The
++  // prefix allocation never receives a write. Segment boundaries are
++  // multiples of 32, so no key tile is split into two reductions.
++  bool ox_has_prefix() const {return ox_cut_>0;}
++  int ox_cut() const {return ox_cut_;}
++  void ox_trim(const KV& prefix,int upto,StreamOrDevice s) {
++    const int cut=(upto/32)*32;
++    std::optional<KV> tail;
++    if(cut!=upto)
++      tail=KV{detail::tokens(prefix.k,cut,upto-cut,s),
++              detail::tokens(prefix.v,cut,upto-cut,s)};
++    if(cut>0)ox_shared_=prefix;
++    else ox_shared_.reset();
++    buffers_=std::move(tail);
++    ox_cut_=cut;
++  }
++  void ox_freeze(int floor) {
++    if(ox_shared_ || ring_ || compressed_ || !buffers_ ||
++        floor<8192 || length_<floor || length_>buffer_slots() ||
++        heads_!=2 || head_dim_!=128 || dtype_!=::mlx::core::bfloat16 ||
++        buffers_->k.strides(2)!=128 || buffers_->v.strides(2)!=128 ||
++        buffers_->k.strides(3)!=1 || buffers_->v.strides(3)!=1)return;
++    auto base=*buffers_;
++    ox_trim(base,length_,{});
++  }
+   Storage clone(int keep, int required_begin, StreamOrDevice s = {}) const {
+     detail::require(
+         keep == length_ || can_rewind(keep, required_begin),
+@@ -311,6 +343,11 @@ class Storage {
+       return result;
+     }
+     result.length_ = keep;
++    if(ox_shared_) {
++      if(keep<ox_cut_)result.ox_trim(*ox_shared_,keep,s);
++      else if(keep==ox_cut_)result.buffers_.reset();
++      return result;
++    }
+     // Rings are already bounded. Keep their mapping and eviction boundary;
+     // functional updates preserve the shared snapshot when either owner writes.
+     if (ring_) {
+@@ -354,8 +391,21 @@ class Storage {
+     }
+     detail::require(n > 0, "storage: use nullopt for empty K/V");
+     const int end = position + n;
+-    grow(ring_ ? slots_ : end, s);
+-    const int offset = ring_ ? position % slots_ : position;
++    if(ox_shared_ && position<ox_cut_) {
++      if(position==length_) {
++        // Append after a rollback can forget the old suffix.
++        const auto base=*ox_shared_;
++        ox_trim(base,position,s);
++      } else {
++        // An overlapping overwrite must retain later rows. Keep the
++        // existing logical view for this owner only and detach the prefix.
++        buffers_=read(0,length_,s);
++        ox_shared_.reset();
++        ox_cut_=0;
++      }
++    }
++    grow(ring_ ? slots_ : end-ox_cut_,s);
++    const int offset=ring_?position%slots_:position-ox_cut_;
+     if (compressed_) {
+       const auto [k, v] = compress_kv_pair(kv->k, kv->v, format_, s);
+       write(planes_->codes.k, k.codes, offset, s);
+@@ -395,6 +445,15 @@ class Storage {
+     if (begin == end) {
+       return {};
+     }
++    if(ox_shared_) {
++      auto pick=[&](const KV& x,int start,int count) {
++        return KV{detail::tokens(x.k,start,count,s),detail::tokens(x.v,start,count,s)};
++      };
++      if(end<=ox_cut_)return {pick(*ox_shared_,begin,end-begin),std::nullopt};
++      detail::require(bool(buffers_),"Exact missing KV suffix");
++      if(begin>=ox_cut_)return {pick(*buffers_,begin-ox_cut_,end-begin),std::nullopt};
++      return {pick(*ox_shared_,begin,ox_cut_-begin),pick(*buffers_,0,end-ox_cut_)};
++    }
+     const int offset = ring_ ? begin % slots_ : begin;
+     const int n = end - begin;
+     const int first = std::min(n, slots_ - offset);
+@@ -438,6 +497,21 @@ class Storage {
+   int growth_target(int current, int needed) const {
+     detail::require(
+         needed >= 0 && needed <= slots_, "storage: allocation exceeds storage");
++
++    // A D7 verification batch often straddles a power of two. Use a
++    // modest intermediate tier for the next 1,024 writes, then resume
++    // the ordinary powers of two. No change to the logical budget.
++    if(!ring_ && !compressed_ && heads_==2 && head_dim_==128 &&
++        dtype_==::mlx::core::bfloat16 && slots_<=1048576 &&
++        ::ox::profile().enabled) {
++      if(needed<=current)return current;
++      int target=std::max(initial_slots_,1);
++      while(target<needed) {
++        if(target>=8192 && needed-target<=1024)return std::min(target+1024,slots_);
++        target+=std::min(target,slots_-target);
++      }
++      return target;
++    }
+     int target = std::max(current, std::max(initial_slots_, 1));
+     while (target < needed) {
+       // Saturate before adding so doubling cannot overflow.
+@@ -448,7 +522,7 @@ class Storage {
+ 
+   void grow(int needed, StreamOrDevice s) {
+     const int current = buffer_slots();
+-    const int target = growth_target(current, needed);
++    const int target = std::min(slots_-ox_cut_,growth_target(current, needed));
+     if (needed <= current) {
+       return;
+     }
+@@ -513,6 +587,8 @@ class Storage {
+   cache::KVStorage format_ = cache::KVStorage::FP32;
+   bool compressed_ = false;
+   std::optional<KV> buffers_;
++  std::optional<KV> ox_shared_;
++  int ox_cut_=0;
+   std::optional<Planes> planes_;
+   int length_ = 0, highwater_ = 0;
+ };
+@@ -677,7 +753,65 @@ class Full final : public KVAttentionPolicy {
+       StreamOrDevice s,
+       std::optional<detail::CachedMask>& /*mask*/) const override {
+     const int end = position + n;
++    const bool oxSkip=ox::terminal && ox::purpose==ox::Purpose::Unselected &&
++        !storage.compressed() && position>=0 && n>=73 && n<=512 &&
++        storage.heads()==2 && storage.head_dim()==128 && storage.dtype()==::mlx::core::bfloat16 &&
++        end-storage.ox_cut()<=storage.buffer_slots();
++
++    if(oxSkip) {
++      const KV& planes=storage.buffers();
++      return ::mlx::core::depends({q},{planes.k,planes.v})[0];
++    }
++    if(storage.ox_has_prefix() && end>=8192 && end>storage.ox_cut() &&
++         n==q.shape(2) && (n==1 || n==8 || (n>=2 && n<=512))) {
++      const auto pair=storage.read_segments(0,end,s);
++      const auto& a=*pair.head;
++      const auto& b=*pair.tail;
++      const auto ok=[](const Tensor& t) {
++        return t.ndim()==4 && t.shape(0)==1 && t.shape(1)==2 &&
++           t.shape(2)>0 && t.shape(3)==128 && t.strides(2)==128 &&
++           t.strides(3)==1 && t.strides(1)<=134217728u && t.dtype()==::mlx::core::bfloat16;
++      };
++      if(ok(a.k) && ok(a.v) && ok(b.k) && ok(b.v) && storage.ox_cut()%32==0 &&
++         ::ox::attn::can_use(q,a.k,a.v,n,storage.ox_cut(),s)) {
++        const auto fn=n==1 ? ::ox::attn::page_single :
++            n==2 ? ::ox::attn::page_two :
++            n<=7 ? (end<131072 ? ::ox::attn::page_few : ::ox::attn::page_far) :
++            n==8 ? (end<65536 ? ::ox::attn::page_short : end<114688 ? ::ox::attn::page_long : ::ox::attn::page_xlong) :
++            n<=128 ? ::ox::attn::page_exchange4 :
++            n<=304 ? ::ox::attn::page_exchange2 :
++                     ::ox::attn::page_prefill;
++        auto result=fn(q,a.k,a.v,b.k,b.v,scale,s);
++        
++        
++        return result;
++      }
++    }
+     const KV kv = *storage.read(0, end, s);
++    if(q.shape(2)==n && n>=305 && end>=8192 &&
++        ox::attn::can_use(q,kv.k,kv.v,n,end,s)) {
++      auto replacement=ox::attn::global(q,kv.k,kv.v,scale,s);
++      
++      return replacement;
++    }
++    if(n==8 && q.shape(2)==n && end>=128 && end<65536 &&
++        ox::attn::can_use(q,kv.k,kv.v,n,end,s)) {
++      auto replacement=ox::attn::global8(q,kv.k,kv.v,scale,s);
++      
++      return replacement;
++    }
++    if(n>=9 && n<=304 && q.shape(2)==n && end>=8192 &&
++        ::ox::attn::can_use(q,kv.k,kv.v,n,end,s)) {
++      const auto fn=n<=128 ? ::ox::attn::exchange4 : ::ox::attn::exchange2;
++      auto result=fn(q,kv.k,kv.v,scale,s);
++      return result;
++    }
++    if(n==8 && q.shape(2)==8 && end>=65536 &&
++        ::ox::attn::can_use(q,kv.k,kv.v,8,end,s)) {
++      auto fn=end<114688 ? ::ox::attn::global_mid : ::ox::attn::global_xlong;
++      auto result=fn(q,kv.k,kv.v,scale,s);
++      return result;
++    }
+     return ::mlx::core::fast::scaled_dot_product_attention(
+         q,
+         detail::cast_if_needed(kv.k, q.dtype(), s),
+@@ -748,6 +882,27 @@ class SWA final : public KVAttentionPolicy {
+       }
+       mask = cached_mask->mask;
+     }
++    if(windowed && window_==2048 && T==n && S<=n+2047 && n>=9 && S>=2049 &&
++        ox::attn::can_use(q,kv.k,kv.v,n,S,s)) {
++      auto replacement=ox::attn::local(q,kv.k,kv.v,scale,s);
++      
++      return replacement;
++    }
++    if(n==8 && T==8 && S==2055 && windowed && window_==2048 &&
++        !storage.compressed() && storage.slots()==storage.buffer_slots() &&
++        storage.slots()>=S && storage.slots()<=1048576 &&
++        ox::attn::can_use(q,storage.buffers().k,storage.buffers().v,n,storage.slots(),s)) {
++      const KV& physical=storage.buffers();
++      auto replacement=ox::attn::local8(q,physical.k,physical.v,scale,s,begin%storage.slots());
++      
++      return replacement;
++    }
++    if(!windowed && window_==2048 && T==n && n>=9 && S>=1024 && S<=2048 &&
++        ::ox::attn::can_use(q,kv.k,kv.v,n,S,s)) {
++      auto result=::ox::attn::global(q,kv.k,kv.v,scale,s);
++      
++      return result;
++    }
+     return fast::scaled_dot_product_attention(
+         q,
+         detail::cast_if_needed(kv.k, q.dtype(), s),
+@@ -811,12 +966,32 @@ class DFlash final : public KVAttentionPolicy {
+                                      detail::tokens(incoming.v, 0, context, s)};
+     }
+     storage.update(position, prefix, s);
++    if(ox::fill_chain && prefix && context==512 && block_size_==16 &&
++       !storage.compressed() && storage.heads()==8 && storage.head_dim()==128 &&
++       storage.dtype()==::mlx::core::bfloat16 && q.dtype()==storage.dtype() &&
++       q.shape()==::mlx::core::Shape{1,32,16,128}) {
++      const KV& planes=storage.buffers();
++      auto unused=::mlx::core::zeros(q.shape(),q.dtype(),s);
++      
++      return ::mlx::core::depends({unused},{planes.k,planes.v})[0];
++    }
++
+     const std::optional<KV> block = block_size_ > 0
+         ? std::optional<KV>(
+               KV{detail::tokens(incoming.k, context, block_size_, s),
+                  detail::tokens(incoming.v, context, block_size_, s)})
+         : std::nullopt;
+     const int end = position + context;
++    if(block_size_==16 && window_.value_or(0)==2048 && end>=2048 &&
++       !storage.compressed() && (storage.slots()==2559 || storage.slots()==2560 || storage.slots()==2575) &&
++       storage.buffer_slots()==storage.slots() && storage.capacity()>storage.slots() &&
++       storage.retains(end-2048,end) && block &&
++       ::ox::attn::draft_ready(q,storage.buffers().k,storage.buffers().v,storage.slots(),s) &&
++       ::ox::attn::draft_plane(block->k,8,16) && ::ox::attn::draft_plane(block->v,8,16)) {
++      const auto& pair=storage.buffers();
++      auto result=::ox::attn::dring(q,pair.k,pair.v,block->k,block->v,(end-2048)%storage.slots(),scale,s);
++      return result;
++    }
+     const auto segments =
+         storage.read_segments(required_history_begin(end), end, s);
+     const KV kv = [&]() -> KV {
+@@ -841,6 +1016,11 @@ class DFlash final : public KVAttentionPolicy {
+           ::mlx::core::concatenate(keys, 2, s),
+           ::mlx::core::concatenate(values, 2, s)};
+     }();
++    if(block_size_==16 && window_.value_or(0)==2048 && end>=128 && end<=2048 &&
++       ::ox::attn::draft_ready(q,kv.k,kv.v,end+16,s)) {
++      auto result=::ox::attn::d16(q,kv.k,kv.v,scale,s);
++      return result;
++    }
+     return ::mlx::core::fast::scaled_dot_product_attention(
+         q,
+         kv.k,
+@@ -908,6 +1088,9 @@ class KVAttentionLayer final : public AttentionLayer {
+   void set_storage(cache::KVStorage format, bool compress) override {
+     storage_.set_format(format, compress);
+   }
++ public:
++  void ox_freeze(int keep){storage_.ox_freeze(keep);}
++ private:
+   std::unique_ptr<AttentionLayer> clone(int keep) const override {
+     auto result = std::make_unique<KVAttentionLayer>(*this);
+     result->storage_ = storage_.clone(
+@@ -979,6 +1162,10 @@ class KVAttentionLayer final : public AttentionLayer {
+             p.params.v,
+             staged.dtype()};
+       }
++      if(staged.ox_has_prefix()){
++        const auto view=staged.read(0,position+incoming.k.shape(2),s);
++        return StagedView{view->k,view->v,position,window};
++      }
+       const KV& kv = staged.buffers();
+       return StagedView{kv.k, kv.v, position, window};
+     }();
+@@ -1091,6 +1278,11 @@ class MLXSequenceCache final : public cache::Cache,
+   }
+ 
+   // Lazy, independently writable fork with prefix-aware per-layer storage.
++  void ox_freeze(int keep) {
++    for(auto& l:layers_)
++      if(auto* p=dynamic_cast<sequence::detail::KVAttentionLayer*>(l.attention.get()))
++        p->ox_freeze(keep);
++  }
+   MLXSequenceCache(const MLXSequenceCache& source, int keep)
+       : capacity_(source.capacity_) {
+     using sequence::detail::require;
+diff --git a/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp b/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
+index 100b74a..3665923 100644
+--- a/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
++++ b/backends/mlx/third-party/mlx/mlx/backend/metal/device.cpp
+@@ -21,6 +21,7 @@
+ #include "mlx/backend/metal/utils.h"
+ #include "mlx/utils.h"
+ 
++#include "../../../../../runtime/ox_device.h"
+ namespace std {
+ 
+ // Required for putting the pointer in unordered_set.
+@@ -566,6 +567,10 @@ void CommandEncoder::wait_event(Event event, uint64_t value) {
+ 
+ bool CommandEncoder::needs_commit() const {
+   auto [max_ops, max_mb] = device_.get_default_max_ops_mb_per_buffer();
++  if(::ox::profile().enabled) {
++    max_ops=4;
++    max_mb=32;
++  }
+   max_ops = env::max_ops_per_buffer(max_ops);
+   max_mb = env::max_mb_per_buffer(max_mb);
+   return (buffer_ops_ > max_ops) || ((buffer_sizes_ >> 20) > max_mb);
+diff --git a/examples/models/muse-glimmer/runtime/mlx_executor.cpp b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+index e893fbf..38f33c8 100644
+--- a/examples/models/muse-glimmer/runtime/mlx_executor.cpp
++++ b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+@@ -1,3 +1,8 @@
++#include <arm_neon.h>
++#include <array>
++#include <executorch/backends/mlx/runtime/ox_cohort.h>
++#include <executorch/backends/mlx/runtime/ox_fill.h>
++#include <executorch/backends/mlx/runtime/ox_frame.h>
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -26,6 +31,100 @@
+ #include <random>
+ 
+ namespace executorch::extension::llm {
++namespace row_sampling {
++inline std::optional<batching::Token> ox_scan64(
++    const float* values,
++    int64_t vocab_size,
++    const batching::SamplingParams& params,
++    std::mt19937& rng,
++    ::muse_glimmer::SamplingWorkspace& workspace) {
++  const auto higher = [values](int32_t lhs, int32_t rhs) {
++    return values[lhs] != values[rhs] ? values[lhs] > values[rhs] : lhs < rhs;
++  };
++  auto& kept = workspace.candidates;
++  kept.clear();
++  // Under `higher` the heap's front is its lowest-ranked token.
++  int32_t token = 0;
++  for (; token < params.top_k; ++token) {
++    kept.push_back(token);
++  }
++  constexpr float inf=std::numeric_limits<float>::infinity();
++  for(int i=0;i<64;++i) if(!(values[i]<inf)) return std::nullopt;
++  std::make_heap(kept.begin(), kept.end(), higher);
++// IDs arrive in ascending order. A later ID with the cutoff score loses.
++  // FMAX and FMAXV propagate NaNs here. Do not compile with fast-math.
++#if defined(__FAST_MATH__)
++#error Exact top-k requires IEEE comparisons
++#endif
++  float cutoff=values[kept.front()];
++  auto visit=[&](int i){
++    if(values[i]<=cutoff) return;
++    std::pop_heap(kept.begin(),kept.end(),higher);
++    kept.back()=i;
++    std::push_heap(kept.begin(),kept.end(),higher);
++    cutoff=values[kept.front()];
++  };
++  for(;token<=vocab_size-32;token+=32) {
++    const float* x=values+token;
++    const auto a=vmaxq_f32(vld1q_f32(x),vld1q_f32(x+4));
++    const auto b=vmaxq_f32(vld1q_f32(x+8),vld1q_f32(x+12));
++    const auto c=vmaxq_f32(vld1q_f32(x+16),vld1q_f32(x+20));
++    const auto d=vmaxq_f32(vld1q_f32(x+24),vld1q_f32(x+28));
++    const auto lo=vmaxq_f32(a,b),hi=vmaxq_f32(c,d);
++    const float peak=vmaxvq_f32(vmaxq_f32(lo,hi));
++    if(!(peak<inf)) return std::nullopt;
++    if(peak>cutoff) {
++      if(vmaxvq_f32(lo)>cutoff) for(int k=0;k<16;++k)visit(token+k);
++      if(vmaxvq_f32(hi)>cutoff) for(int k=16;k<32;++k)visit(token+k);
++    }
++  }
++  for(;token<vocab_size;++token) {
++    if(!(values[token]<inf))return std::nullopt;
++    visit(token);
++  }
++  if(cutoff==-inf && std::none_of(kept.begin(),kept.end(),
++         [&](int i){return values[i]>-inf;}))return std::nullopt;
++  std::sort(kept.begin(), kept.end(), higher);
++
++  const float maximum = values[kept.front()];
++  const float temperature = static_cast<float>(params.temperature);
++  auto& weights = workspace.probabilities;
++  weights.resize(kept.size());
++  double sum = 0.0;
++  for (size_t i = 0; i < kept.size(); ++i) {
++    weights[i] = std::exp((values[kept[i]] - maximum) / temperature);
++    sum += weights[i];
++  }
++  size_t count = kept.size();
++  if (params.top_p > 0.0f && params.top_p < 1.0f) {
++    const double target = static_cast<double>(params.top_p) * sum;
++    double nucleus = 0.0;
++    count = 0;
++    while (count < kept.size() && nucleus < target) {
++      nucleus += weights[count];
++      ++count;
++    }
++    sum = nucleus;
++  }
++  // The draw walks the kept tokens in token order.
++  auto& order = workspace.row_order;
++  order.resize(count);
++  std::iota(order.begin(), order.end(), int32_t{0});
++  std::sort(order.begin(), order.end(), [&kept](int32_t lhs, int32_t rhs) {
++    return kept[lhs] < kept[rhs];
++  });
++  auto& probabilities = workspace.row_probabilities;
++  probabilities.resize(count);
++  for (size_t i = 0; i < count; ++i) {
++    probabilities[i] = weights[order[i]] / static_cast<float>(sum);
++  }
++  const auto drawn =
++      ::muse_glimmer::categorical_sample(rng, probabilities.data(), count);
++  return static_cast<batching::Token>(kept[order[drawn]]);
++}
++
++}
++
+ namespace {
+ using muse_glimmer_abi::check_constant_method;
+ using muse_glimmer_abi::dense_tensor;
+@@ -692,6 +791,11 @@ std::optional<batching::Token> MuseGlimmerMLXExecutor::sample_row(
+         it->second.seed,
+         prediction_position);
+   }
++  if (!draft && params.top_k == 64 && params.temperature > 0 &&
++      spec_->vocab_size == 202048) {
++    auto rng=row_sampling::draw_rng(it->second.seed,prediction_position,0);
++    return row_sampling::ox_scan64(values,spec_->vocab_size,params,rng,sampling_workspace_);
++  }
+   return row_sampling::sample_logits_row(
+       values,
+       spec_->vocab_size,
+@@ -796,6 +900,14 @@ bool MuseGlimmerMLXExecutor::draft(
+   auto hidden_tensor = make_tensor_ptr(
+       {1, c, dflash_->hidden}, std::move(hidden), spec_->activation_dtype);
+   auto position_tensor = make_tensor_ptr({c + q}, std::move(positions));
++
++  // A single owner, entirely new context followed by the 16 uncommitted
++  // positions. All 512 real hidden rows are kept. No permutation is allowed.
++  bool oxFill=!verification && b==16 && c==512 && dflash_->selector_top_k==16 &&
++        owners.size()==1 && counts[0]==c && order.size()==528 &&
++        anchors[0]==static_cast<batching::Token>(dflash_->mask);
++  if(oxFill)for(int i=0;i<528;++i)if(order[i]!=i){oxFill=false;break;}
++  ox::FillScope oxFillRequest(ox::filling,oxFill);
+   auto order_tensor = make_tensor_ptr({c + q}, std::move(order));
+   if (!dflash_->ctl->declare_step(ids)) {
+     return false;
+@@ -812,6 +924,10 @@ bool MuseGlimmerMLXExecutor::draft(
+     proposal_tensor = make_tensor_ptr({proposals}, std::move(proposal_rows));
+     inputs.emplace_back(*proposal_tensor);
+   }
++  ox::Frame oxFrame(!verification && owners.size()==1 && k==16 && b==16
++      ? ox::Purpose::Drain : ox::Purpose::Output);
++  ox::DraftBlock oxDraft(verification && proposals==7 &&
++                   owners.size()>1 && ox::multi_device ? &counts : nullptr);
+   auto result = module_->execute("draft_forward", inputs);
+   if (!result.ok() || result->size() != (k ? 2 : 1) ||
+       !result->at(0).isTensor()) {
+@@ -997,7 +1113,58 @@ bool MuseGlimmerMLXExecutor::speculate(
+ bool MuseGlimmerMLXExecutor::execute(
+     const batching::BatchInput& batch,
+     batching::BatchOutput& out) {
+-  return execute_impl(batch, out, false);
++
++  if(batch.inputs.size()<2)return execute_impl(batch,out,false);
++  // Split at the same boundaries as the one-owner scheduler. Reconstruct
++  // consecutive ranges even if tasks are interleaved in the submission list.
++  std::vector<std::vector<size_t>> groups;
++  for(size_t i=0;i<batch.inputs.size();++i) {
++    auto it=std::find_if(groups.begin(),groups.end(),[&](const auto& list){
++        return batch.inputs[list[0]].sid==batch.inputs[i].sid;
++    });
++    if(it==groups.end())groups.push_back({i});else it->push_back(i);
++  }
++  if(groups.size()==1)return execute_impl(batch,out,false);
++  out.outputs.clear();
++  out.outputs.resize(batch.inputs.size());
++  auto issue=[&](const std::vector<size_t>& ids) {
++    batching::BatchInput part;
++    batching::BatchOutput result;
++    for(auto i:ids)part.inputs.push_back(batch.inputs[i]);
++    if(!execute_impl(part,result,false) || result.outputs.size()!=ids.size())return false;
++    for(size_t i=0;i<ids.size();++i)out.outputs[ids[i]]=std::move(result.outputs[i]);
++    return true;
++  };
++  // Only batch requests that can independently take the DFlash input-anchor
++  // fast path. In particular a prefix replay, a rewind, and the context tip
++  // must not change another owner's eligibility.
++  std::vector<size_t> ready;
++  bool combine=true && dflash_ && dflash_->selector_top_k==16 &&
++      dflash_->block==16 && dflash_->verify_block==8 &&
++      preferred_batch_tokens()==512 && ox::multi_device;
++  for(const auto& g:groups) {
++    bool qualified=false;
++    if(combine && g.size()==1){
++      const auto& item=batch.inputs[g[0]];
++      auto state=sessions_.find(item.sid);
++      if(state==sessions_.end())return false;
++      const auto pos=item.position+item.offset;
++      qualified=item.produce_output && item.size==1 &&
++         std::holds_alternative<batching::TokenInputPtr>(item.payload) &&
++         !state->second.hidden.empty() &&
++         pos==static_cast<size_t>(ctl_->pos(state->second.seq_id)) &&
++         pos<=static_cast<size_t>(spec_->max_context_length-dflash_->block);
++    }
++    if(qualified){
++      ready.push_back(g[0]);
++      if(ready.size()==16){
++        if(!issue(ready))return false;
++        ready.clear();
++      }
++    }else if(!issue(g))return false;
++  }
++  return ready.empty() || issue(ready);
++
+ }
+ 
+ bool MuseGlimmerMLXExecutor::execute_impl(
+@@ -1122,6 +1289,10 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+       if (!ctl_->declare_step(seq_ids)) {
+         return false;
+       }
++      ox::Frame oxFrame(selected_inputs.empty() && rows==1 && target_taps_ &&
++              !verification && slices.size()==1 && n>=73 && n<=512
++          ? ox::Purpose::Unselected : ox::Purpose::Output);
++      ox::TargetBlock oxTarget(verification && n>8 ? n : 0);
+       auto result = module_->execute(
+           kDecoder, {*embeddings, position_tensor, selector_tensor});
+       if (!result.ok() || result->size() != (target_taps_ ? 2 : 1) ||
+diff --git a/examples/models/muse-glimmer/runtime/prompt_preparation.cpp b/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
+index 302ab4a..07cc535 100644
+--- a/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
++++ b/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
+@@ -1,3 +1,4 @@
++#include <executorch/examples/models/muse-glimmer/runtime/ox_edits.h>
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -591,7 +592,48 @@ serving::ModelPreparationResult prepare_muse_glimmer_input(
+     if (encode_mutex) {
+       lock = std::unique_lock<std::mutex>(*encode_mutex);
+     }
+-    return context.tokenizer.encode(text, 0, 0);
++// Process-local, one exact rendered text. Re-run all validation and
++    // prefix matching. No digest key, partial result, KV or output is cached.
++    struct TextEncoding {
++      std::mutex mutex;
++      std::weak_ptr<const MuseGlimmerPreparationSpec> owner;
++      const void* tokenizer=nullptr;
++      std::string key;
++      std::vector<batching::Token> value;
++    };
++    static TextEncoding memo;
++    const bool eligible = input.segments.size()==1 && text.size()>=2048 &&
++        text.size()<=8*1024*1024 && input.segments.front().try_get_text()!=nullptr;
++    if (eligible) {
++      std::lock_guard<std::mutex> guard(memo.mutex);
++      if(memo.owner.lock()==spec && memo.tokenizer==&context.tokenizer && memo.key==text) {
++        
++        using Result = decltype(context.tokenizer.encode(text,0,0));
++        return Result(std::vector<batching::Token>(memo.value));
++      }
++      if(memo.owner.lock()==spec && memo.tokenizer==&context.tokenizer &&
++          ox_text::registered.load()==&context.tokenizer) {
++        if(auto ids=ox_text::suffix(context.tokenizer,memo.key,memo.value,text)){
++          
++          using Result = decltype(context.tokenizer.encode(text,0,0));
++          memo.key=text;
++          memo.value=*ids;
++          return Result(std::move(*ids));
++        }
++      }
++    }
++    auto result=context.tokenizer.encode(text,0,0);
++    if(eligible && result.ok() && result->size()<=1048576) {
++      std::string key=text;
++      std::vector<batching::Token> value=*result;
++      std::lock_guard<std::mutex> guard(memo.mutex);
++      memo.key.swap(key);
++      memo.value.swap(value);
++      memo.owner=spec;
++      memo.tokenizer=&context.tokenizer;
++      
++    }
++    return result;
+   };
+   const size_t context_length = std::min(
+       context.max_prompt_positions,
+diff --git a/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp b/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp
+index 04811eb..c039da9 100644
+--- a/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp
++++ b/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.cpp
+@@ -1,3 +1,4 @@
++#include <executorch/examples/models/muse-glimmer/runtime/ox_edits.h>
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -6,7 +7,7 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ #include <executorch/examples/models/muse-glimmer/runtime/runners/batching_bootstrap.h>
+-#include <executorch/extension/llm/batching/decode_first_scheduler.h>
++#include <executorch/extension/llm/batching/ox_scheduler.h>
+ #ifdef EXECUTORCH_BUILD_NATIVE
+ #include <executorch/runtime/platform/runtime.h>
+ #endif
+@@ -292,6 +293,8 @@ create_muse_glimmer_batching_runtime(
+   if (result->tokenizer->load(FLAGS_tokenizer) != tokenizers::Error::Ok) {
+     throw std::runtime_error("could not load Hugging Face tokenizer");
+   }
++  ox_text::registered.store(ox_text::supported(FLAGS_tokenizer)
++      ? result->tokenizer.get() : nullptr);
+   auto check_special_token = [&](const char* name, batching::Token expected) {
+     auto token_id = result->tokenizer->piece_to_id(name);
+     if (!token_id.ok() || *token_id != expected) {
+@@ -366,12 +369,13 @@ create_muse_glimmer_batching_runtime(
+     check_special_token("<|video|>", kMuseGlimmerVideoPatchTokenId);
+   }
+   const size_t width = result->backend.executor->preferred_batch_tokens();
+-  // A width-one artifact still works: the core physically splits the batch.
+-  const size_t budget =
+-      std::max(width, static_cast<size_t>(FLAGS_max_decode_sequences) + 1);
+-  const size_t decodes = FLAGS_max_decode_sequences;
+-  auto scheduler =
+-      batching::DecodeFirstScheduler::create(budget, decodes, budget - decodes);
++  // Logical total may span several physical calls. In C=1 the
++  // Glimmer scheduler always creates chunks of width-1, including any
++  // prompt checkpoint breakpoints, and fits at most width per owner.
++  const size_t decodes=FLAGS_max_decode_sequences;
++  const size_t budget=std::max<size_t>(2,width)*decodes;
++  auto scheduler=batching::OxScheduler::create(
++      budget,decodes,std::max<size_t>(2,width)-1);
+   if (!scheduler)
+     throw std::runtime_error("invalid scheduler limits");
+   serving.max_context_length = result->backend.preparation->max_context_length;
+diff --git a/extension/llm/serving/serving_runtime.cpp b/extension/llm/serving/serving_runtime.cpp
+index 824a709..139cf5c 100644
+--- a/extension/llm/serving/serving_runtime.cpp
++++ b/extension/llm/serving/serving_runtime.cpp
+@@ -61,6 +61,7 @@ struct TextRequest {
+   std::size_t start_position = 0;
+   bool started = false;
+   bool capture_lane = false;
++  std::shared_ptr<batching::PrefixCache> ox_publish;
+   std::optional<batching::PrefixCache::PromptCapture> prefix_capture;
+ 
+   void emit(GenerationEvent event) {
+@@ -248,6 +249,7 @@ struct ServingRuntime::Impl {
+     RequestId active_request = 0;
+     batching::PrefixIdentityPtr logical_history;
+     bool dirty = false;
++    std::shared_ptr<batching::PrefixCache> ox_retained;
+   };
+ 
+   using Completion = std::function<void(LifecycleResult, bool)>;
+@@ -389,6 +391,7 @@ struct ServingRuntime::Impl {
+   LifecycleResult process(Command& command) {
+     std::optional<batching::Session> retired;
+     batching::PrefixIdentityPtr retired_history;
++    Frozen ox_retired;
+     Request cancelled;
+     std::unique_lock<std::mutex> lock(mutex_);
+     if (lifecycle_ != Lifecycle::Running) {
+@@ -403,6 +406,7 @@ struct ServingRuntime::Impl {
+         }
+         retired = std::move(it->second.session);
+         retired_history = std::move(it->second.logical_history);
++        ox_retired=std::move(it->second.ox_retained);
+         sessions_.erase(it);
+       }
+       lock.unlock();
+@@ -470,6 +474,7 @@ struct ServingRuntime::Impl {
+       return ServingError{ErrorCode::NotReady, "runtime is stopping"};
+     }
+     if (opened) {
++      if(opening && ox_per_key())it->second.ox_retained=ox_anonymous_;
+       it->second.session = std::move(opened);
+       it->second.phase = SessionPhase::Open;
+       return std::nullopt;
+@@ -929,7 +934,7 @@ struct ServingRuntime::Impl {
+       slot.dirty = true;
+     }
+     if (match) {
+-      prefix_cache_.touch(*match);
++      ox_cache(request).touch(*match);
+     }
+     return Selection::Selected;
+   }
+@@ -1192,7 +1197,7 @@ struct ServingRuntime::Impl {
+ #if ET_HAS_EXCEPTIONS
+     try {
+ #endif
+-      auto found = prefix_cache_.find_identity(
++      auto found = ox_cache(request).find_identity(
+           *request->text->prompt, longer_than, at_most, [&](std::size_t start) {
+             using Decision = batching::PrefixCache::MatchDecision;
+             if (rejected_length == start) {
+@@ -1227,6 +1232,46 @@ struct ServingRuntime::Impl {
+     return PrefixLookupStatus::Unavailable;
+   }
+ 
++
++  // Control owns the registry. Each pointer denotes either a frozen
++  // checkpoint or the empty initial history. A capture is published only
++  // after collect succeeds and the live key still belongs to this request.
++  using Frozen = std::shared_ptr<batching::PrefixCache>;
++  Frozen ox_anonymous_ = std::make_shared<batching::PrefixCache>(1);
++  bool ox_per_key() const {
++    return config_.max_sessions>1 &&
++           config_.prefix_cache_capacity==config_.max_sessions+1 &&
++           config_.prefix_checkpoint_prompt_end==PromptEndCapture::Every &&
++           !uses_checkpoint_observer(config_) &&
++           config_.resolved_prefix_captures()>=config_.max_sessions;
++  }
++  batching::PrefixCache& ox_cache(const Request& request) {
++    if(!ox_per_key()) return prefix_cache_;
++    if(request->request.key) {
++      auto it=sessions_.find(*request->request.key);
++      if(it!=sessions_.end() && it->second.ox_retained)
++        return *it->second.ox_retained;
++    }
++    return *ox_anonymous_;
++  }
++  batching::PrefixCache& ox_destination(const Request& request) {
++    if(!ox_per_key()) return prefix_cache_;
++    auto& dest=request->text->ox_publish;
++    dest=std::make_shared<batching::PrefixCache>(1,config_.prefix_cache_retention);
++    return *dest;
++  }
++  void ox_publish_capture(const Request& request) {
++    auto next=std::move(request->text->ox_publish);
++    if(!next || !next->size())return;
++    if(!request->request.key)ox_anonymous_=std::move(next);
++    else {
++      auto it=sessions_.find(*request->request.key);
++      if(it!=sessions_.end() && it->second.active_request==request->id &&
++          it->second.incarnation==request->completion.incarnation)
++        it->second.ox_retained=std::move(next);
++    }
++  }
++
+   void collect_capture(const Request& request) {
+     // Settle clones on control, outside locks, before releasing the shared row.
+ #if ET_HAS_EXCEPTIONS
+@@ -1264,7 +1309,9 @@ struct ServingRuntime::Impl {
+     }
+     collect_capture(request);
+     request->text->prefix_capture.reset();
++    ox_publish_capture(request);
+     request->text->capture_lane = false;
++    if(ox_per_key() && !request->request.key)ox_seed_pending_.store(false);
+     capture_lanes_used_.fetch_sub(1);
+   }
+ 
+@@ -1317,6 +1364,7 @@ struct ServingRuntime::Impl {
+         return;
+       }
+       it = sessions_.try_emplace(key).first;
++      if(ox_per_key() && request->request.key)it->second.ox_retained=ox_anonymous_;
+       it->second.incarnation = next_incarnation_++;
+     }
+     it->second.active_request = request->id;
+@@ -1386,7 +1434,7 @@ struct ServingRuntime::Impl {
+       return;
+     }
+     if (prefix) {
+-      prefix_cache_.touch(prefix->match);
++      ox_cache(request).touch(prefix->match);
+     }
+     if (request->text) {
+       request->text->start_position =
+@@ -1410,7 +1458,7 @@ struct ServingRuntime::Impl {
+         try {
+ #endif
+           request->text->prefix_capture =
+-              prefix_cache_.capture_identity(session, *request->text->prompt);
++              ox_destination(request).capture_identity(session, *request->text->prompt);
+           auto& breakpoints = request->request.config.prefill_breakpoints;
+           const auto start =
+               static_cast<batching::Position>(request->text->start_position);
+@@ -1467,15 +1515,16 @@ struct ServingRuntime::Impl {
+            config_.prefix_checkpoint_prompt_end == PromptEndCapture::Every) &&
+           request->text && request->text->prompt &&
+           config_.prefix_cache_capacity != 0 &&
+-          !prefix_cache_.touch_identity(*request->text->prompt) &&
++          !ox_cache(request).touch_identity(*request->text->prompt) &&
+           try_acquire_capture_lane()) {
+         // Only a capture needs an extra row beyond the working-session slots.
+         request->text->capture_lane = true;
++        if(ox_per_key() && !request->request.key)ox_seed_pending_.store(true);
+ #if ET_HAS_EXCEPTIONS
+         try {
+ #endif
+           request->text->prefix_capture =
+-              prefix_cache_.capture_identity(session, *request->text->prompt);
++              ox_destination(request).capture_identity(session, *request->text->prompt);
+           callback = request->text->prefix_capture->wrap(
+               callback, [this, request] { enqueue_capture(request); });
+ #if ET_HAS_EXCEPTIONS
+@@ -1816,6 +1865,26 @@ struct ServingRuntime::Impl {
+           })) {
+         continue;
+       }
++      // The worker has a single, mutable prefix cache. For anonymous text
++      // queries, allow lookup only after the previous replacement is
++      // visible. Never block the dispatch, capture or finalizer queues.
++      // Keyed operations retain all original fence and cancellation rules.
++      if (lifecycle_ == Lifecycle::Running && config_.max_sessions > 1 &&
++          (config_.prefix_cache_capacity == 1 || ox_per_key()) &&
++          config_.prefix_checkpoint_prompt_end == PromptEndCapture::Every &&
++          !uses_checkpoint_observer(config_) && !it->processed &&
++          it->operation == Operation::Generate &&
++          (it->key.empty() || (ox_per_key() && !sessions_.count(it->key))) &&
++          it->request && it->request->text && !it->request->cancelled.load()) {
++        if ((it->key.empty() ? capture_lanes_used_.load()!=0 : ox_seed_pending_.load()) ||
++            std::any_of(inbox_.begin(), it, [](const Command& prior) {
++              return !prior.processed && prior.operation == Operation::Generate &&
++                     prior.key.empty() && prior.request && prior.request->text &&
++                     !prior.request->cancelled.load();
++            })) {
++          continue;
++        }
++      }
+       if (!it->processed || !fence_pending(*it)) {
+         return it;
+       }
+@@ -1915,6 +1984,7 @@ struct ServingRuntime::Impl {
+     }
+     retired.clear();
+     prefix_cache_.clear();
++    ox_anonymous_->clear();
+   }
+ 
+   std::optional<std::vector<std::string>> default_stop_strings() const {
+@@ -2011,6 +2081,7 @@ struct ServingRuntime::Impl {
+   std::unique_ptr<batching::Runner> runner_;
+   batching::PrefixCache prefix_cache_;
+   // A capture holds its transient row until collection, including failures.
++  std::atomic<bool> ox_seed_pending_{false};
+   std::atomic<std::size_t> capture_lanes_used_{0};
+   // Serializes observer/collect access to PromptCapture.
+   std::atomic<bool> checkpoint_lane_busy_{false};

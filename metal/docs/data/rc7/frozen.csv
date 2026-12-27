@@ -1,0 +1,5 @@
+engine,cap,requests,tokens,matches_frozen,matches_before
+exact,1,5,1047,5,5
+exact,8,20,4864,20,20
+turbo,1,5,1069,5,5
+turbo,8,20,4864,20,20

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="630" viewBox="0 0 1080 630" role="img" aria-labelledby="title desc">
+<title id="title">When does a different prompt split change the answer?</title>
+<desc id="desc">480 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 504 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 505 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 510 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 511 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 512 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 513 input positions, 0 identical score rows, 121 equal draws, first ID difference 24. 1008 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 1022 input positions, 128 identical score rows, 128 equal draws, first ID difference —. 8192 input positions, 0 identical score rows, 115 equal draws, first ID difference 47.</desc>
+<g font-family="Helvetica Neue, Arial, sans-serif">
+<rect x="0" y="0" width="1080" height="630" fill="#ffffff"/>
+<text x="26" y="39" font-size="26" font-weight="650" fill="#10243b" text-anchor="start">When does a different prompt split change the answer?</text>
+<text x="26" y="68" font-size="16" font-weight="400" fill="#486075" text-anchor="start">Meta rc6   /   8 slots   /   1 request at a time   /   no prefix storage   /   128 generated IDs</text>
+<text x="26" y="96" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">Only max_decode_sequences changes. Both launches use the same seed and prompt within a row.</text>
+<rect x="22" y="116" width="1036" height="37" fill="#ecf1f7"/>
+<text x="34" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Input</text>
+<text x="123" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Blocks at 1</text>
+<text x="290" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Blocks at 8</text>
+<text x="455" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Equal rows</text>
+<text x="570" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Equal draws</text>
+<text x="674" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">Mismatching draws</text>
+<text x="959" y="140" font-size="14" font-weight="650" fill="#10243b" text-anchor="start">First ID Δ</text>
+<text x="34" y="178" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">480</text>
+<text x="123" y="178" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">480</text>
+<text x="290" y="178" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">480</text>
+<text x="455" y="178" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="178" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="167" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="178" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="190" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="214" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">504</text>
+<text x="123" y="214" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504</text>
+<text x="290" y="214" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504</text>
+<text x="455" y="214" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="214" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="203" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="214" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="226" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="250" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">505</text>
+<text x="123" y="250" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">505</text>
+<text x="290" y="250" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504 + 1</text>
+<text x="455" y="250" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="250" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="239" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="250" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="262" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="286" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">510</text>
+<text x="123" y="286" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">510</text>
+<text x="290" y="286" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504 + 6</text>
+<text x="455" y="286" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="286" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="275" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="286" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="298" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="322" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">511</text>
+<text x="123" y="322" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">511</text>
+<text x="290" y="322" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504 + 7</text>
+<text x="455" y="322" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="322" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="311" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="322" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="334" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="358" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">512</text>
+<text x="123" y="358" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">511 + 1</text>
+<text x="290" y="358" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504 + 8</text>
+<text x="455" y="358" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="358" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="347" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="358" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="370" width="1036" height="1" fill="#d5dfea"/>
+<rect x="22" y="373" width="1036" height="33" fill="#fff5ed"/>
+<text x="34" y="394" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">513</text>
+<text x="123" y="394" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">511 + 2</text>
+<text x="290" y="394" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">504 + 9</text>
+<text x="455" y="394" font-size="15" font-weight="650" fill="#a43e16" text-anchor="start">0/128</text>
+<text x="573" y="394" font-size="15" font-weight="650" fill="#a43e16" text-anchor="start">121/128</text>
+<rect x="674" y="383" width="256" height="10" fill="#e0e9ee"/>
+<rect x="722" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="776" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="792" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="854" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="874" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="924" y="380" width="2" height="16" fill="#a43e16"/>
+<rect x="926" y="380" width="2" height="16" fill="#a43e16"/>
+<text x="990" y="394" font-size="16" font-weight="650" fill="#a43e16" text-anchor="middle">24</text>
+<rect x="22" y="406" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="430" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">1,008</text>
+<text x="123" y="430" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">511 + 497</text>
+<text x="290" y="430" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">2×504</text>
+<text x="455" y="430" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="430" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="419" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="430" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="442" width="1036" height="1" fill="#d5dfea"/>
+<text x="34" y="466" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">1,022</text>
+<text x="123" y="466" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">2×511</text>
+<text x="290" y="466" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">2×504 + 14</text>
+<text x="455" y="466" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<text x="573" y="466" font-size="15" font-weight="650" fill="#006548" text-anchor="start">128/128</text>
+<rect x="674" y="455" width="256" height="10" fill="#e0e9ee"/>
+<text x="990" y="466" font-size="16" font-weight="650" fill="#006548" text-anchor="middle">—</text>
+<rect x="22" y="478" width="1036" height="1" fill="#d5dfea"/>
+<rect x="22" y="481" width="1036" height="33" fill="#fff5ed"/>
+<text x="34" y="502" font-size="16" font-weight="650" fill="#10243b" text-anchor="start">8,192</text>
+<text x="123" y="502" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">16×511 + 16</text>
+<text x="290" y="502" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">16×504 + 128</text>
+<text x="455" y="502" font-size="15" font-weight="650" fill="#a43e16" text-anchor="start">0/128</text>
+<text x="573" y="502" font-size="15" font-weight="650" fill="#a43e16" text-anchor="start">115/128</text>
+<rect x="674" y="491" width="256" height="10" fill="#e0e9ee"/>
+<rect x="768" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="780" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="784" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="788" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="812" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="838" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="846" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="848" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="854" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="866" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="868" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="910" y="488" width="2" height="16" fill="#a43e16"/>
+<rect x="912" y="488" width="2" height="16" fill="#a43e16"/>
+<text x="990" y="502" font-size="16" font-weight="650" fill="#a43e16" text-anchor="middle">47</text>
+<rect x="22" y="514" width="1036" height="1" fill="#d5dfea"/>
+<text x="674" y="536" font-size="12" font-weight="400" fill="#486075" text-anchor="middle">0</text>
+<text x="802" y="536" font-size="12" font-weight="400" fill="#486075" text-anchor="middle">64</text>
+<text x="929" y="536" font-size="12" font-weight="400" fill="#486075" text-anchor="middle">127</text>
+<text x="26" y="563" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">FP32 and draw counts use the same forced history. Bars mark unequal draws before forcing, by output offset.</text>
+<text x="26" y="587" font-size="15" font-weight="400" fill="#10243b" text-anchor="start">First ID Δ is the first different ID in ordinary free generation, starting at zero. A dash means all 128 match.</text>
+<text x="26" y="611" font-size="14" font-weight="400" fill="#486075" text-anchor="start">One prompt and seed per input size. The table does not establish a universal length threshold.</text>
+</g></svg>

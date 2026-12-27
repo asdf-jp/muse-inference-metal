@@ -1,0 +1,604 @@
+diff --git a/backends/mlx/runtime/MLXBackend.cpp b/backends/mlx/runtime/MLXBackend.cpp
+index a05620e..5d07646 100644
+--- a/backends/mlx/runtime/MLXBackend.cpp
++++ b/backends/mlx/runtime/MLXBackend.cpp
+@@ -1,3 +1,4 @@
++#include "ox_probe.h"
+ #include "ox_cohort.h"
+ #include "ox_device.h"
+ //
+@@ -723,6 +724,7 @@ class MLXBackend final : public ::executorch::runtime::BackendInterface {
+         }
+       }
+ 
++      probe::sample("post");
+       return Error::Ok;
+     } catch (const std::exception& e) {
+       ET_LOG(Error, "MLX execute failed: %s", e.what());
+@@ -809,3 +811,5 @@ const int cache_builders_registered = [] {
+ } // namespace mlx
+ } // namespace backends
+ } // namespace executorch
++
++#include "ox_probe.inc"
+diff --git a/backends/mlx/runtime/MLXBatchedCache.h b/backends/mlx/runtime/MLXBatchedCache.h
+index c3eadc4..5d0ae25 100644
+--- a/backends/mlx/runtime/MLXBatchedCache.h
++++ b/backends/mlx/runtime/MLXBatchedCache.h
+@@ -48,6 +48,15 @@ class MLXBatchedCache : public cache::Cache,
+       : geometry_(geometry), cfg_(cfg) {
+     // Validate creation parameters at the sequence boundary.
+     (void)MLXSequenceCache(geometry_, sequence_config());
++    probe_owners[geometry_.dflash_block_size.has_value()] = this;
++  }
++  ~MLXBatchedCache() override {
++    for (auto& p : probe_owners) if (p == this) p = nullptr;
++  }
++  inline static MLXBatchedCache* probe_owners[2] = {};
++  void measure(probe::KV& stats) const {
++    stats.rows = rows_.size();
++    for (const auto& row : rows_) row.second.measure(stats);
+   }
+ 
+   // Total persistent logical tokens across all sequences, including forks.
+@@ -120,6 +129,7 @@ class MLXBatchedCache : public cache::Cache,
+     const auto id = free_id();
+     if (id) {
+       rows_.try_emplace(*id, geometry_, sequence_config());
++    probe::sample("open");
+     }
+     return id;
+   }
+@@ -144,6 +154,7 @@ class MLXBatchedCache : public cache::Cache,
+       return std::nullopt;
+     }
+     rows_.try_emplace(*dst, it->second, keep);
++    probe::sample("clone");
+     if(!geometry_.dflash_block_size && keep>=8192 && ::ox::profile().enabled){
+       // Insertion can invalidate an iterator. Look up both committed owners.
+       rows_.at(src).ox_freeze(keep);
+@@ -157,6 +168,7 @@ class MLXBatchedCache : public cache::Cache,
+     if (rows_.erase(seq_id) == 0) {
+       return false;
+     }
++    probe::sample("release");
+     invalidate_step();
+     return true;
+   }
+diff --git a/backends/mlx/runtime/MLXInterpreter.h b/backends/mlx/runtime/MLXInterpreter.h
+index dd872a3..ce7e77f 100644
+--- a/backends/mlx/runtime/MLXInterpreter.h
++++ b/backends/mlx/runtime/MLXInterpreter.h
+@@ -1,14 +1,22 @@
+ #include <CommonCrypto/CommonDigest.h>
+ #include "ox_device.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include <numeric>
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_cohort.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_device.h"
+ #include "ox_device.h"
+ #include "ox_device.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_device.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_device.h"
+ #include "ox_fill.h"
+ #include "ox_device.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_frame.h"
+ //
+ // Copyright (c) Meta Platforms, Inc. and affiliates.
+@@ -3839,7 +3847,7 @@ inline bfloat4 ox_raw_gate(bfloat4 a,bfloat4 b) {
+         auto out=it->second(in,shapes,types,std::make_tuple(t,m,1),std::make_tuple(t,1,1),
+             {},n.init_value,false,s);
+         
+-        
++        ox_observe::watch().event("conversion",0,0,int(joined),m,k,t,false);
+         if(joined && false)st.set_tensor(n.inputs[0],std::move(out[3]));
+         for(size_t j=0;j<n.outputs.size();++j)
+             st.set_tensor(n.outputs[j],std::move(out[j]));
+@@ -4278,7 +4286,7 @@ using namespace mpp::tensor_ops;
+       auto out=it->second(inputs,output_shapes,output_dtypes,grid,threadgroup,
+           template_args,n.init_value,false,s);
+       
+-      
++      ox_observe::watch().event("matrix",0,0,0,m,p,width,k);
+       st.set_tensor(n.outputs[0],std::move(out[0]));
+       return;
+     }
+@@ -4338,7 +4346,7 @@ inline float4 activation_codes(bfloat4 v, float scale) {
+            grid==std::make_tuple(256,m,1) && threadgroup==std::make_tuple(256,1,1)) {
+       auto out=oxForward->take();
+       
+-      
++      ox_observe::watch().event("rescode",0,0,0,m,6656,0,0);
+       for(size_t j=0;j<2;++j)st.set_tensor(n.outputs[j],std::move(out[j]));
+       return;
+     }
+@@ -4398,7 +4406,7 @@ inline float4 activation_codes(bfloat4 v, float scale) {
+            grid==std::make_tuple(256,m,1) && threadgroup==std::make_tuple(256,1,1)) {
+       auto out=oxGateCodes->take();
+       
+-      
++      ox_observe::watch().event("gate_quant",0,0,0,m,4096,0,0);
+       for(size_t j=0;j<2;++j)st.set_tensor(n.outputs[j],std::move(out[j]));
+       return;
+     }
+@@ -4628,7 +4636,7 @@ using namespace mpp::tensor_ops;
+           std::make_tuple(2*rows*(width/cols),(m+rows-1)/rows,1),std::make_tuple(2*rows,1,1),
+           template_args,n.init_value,false,s);
+       
+-      
++      ox_observe::watch().event("compact",0,0,rows,m,p,width,k);
+       st.set_tensor(n.outputs[0],std::move(out[0]));
+       return;
+     }
+@@ -5059,7 +5067,7 @@ using namespace metal;
+       auto out=it->second(inputs,output_shapes,output_dtypes,std::make_tuple(gx,1,1),
+              std::make_tuple(t,1,1),{},n.init_value,false,s);
+       
+-      
++      ox_observe::watch().event("right8",0,0,0,8,t,width,k);
+       st.set_tensor(n.outputs[0],std::move(out[0]));
+       return;
+     }
+@@ -6283,7 +6291,7 @@ class Interpreter {
+              result.shape(0)==1 && result.shape(2)>=1 && result.shape(2)<=512 &&
+              result.shape(3)==128 && ::mlx::core::to_stream(stream).device==::mlx::core::Device::gpu) {
+             ::mlx::core::async_eval(result);
+-            
++            ox_observe::watch().event("submit",0,0,0,result.shape(2),chain.size(),*op.layer_id,step);
+           }
+         }
+       }
+@@ -6299,6 +6307,8 @@ class Interpreter {
+ 
+ 
+       if (oxUnused) {
++        ox_observe::watch().event("tail",0,0,0,st.const_tensor_ref(
++            std::get<UpdateAndAttendNode>(instr.node).q).shape(2));
+         const auto& node=std::get<UpdateAndAttendNode>(instr.node);
+         const auto& dependency=st.const_tensor_ref(node.out);
+         auto dummy=::mlx::core::zeros({1,1,202048},::mlx::core::float32,stream);
+@@ -6318,6 +6328,7 @@ class Interpreter {
+           ox::profile().enabled) {
+         const auto& node=std::get<UpdateAndAttendNode>(instr.node);
+         if(node.layer_id && *node.layer_id==4) {
++          ox_observe::watch().event("drained",0,0,0);
+           auto ids=::mlx::core::zeros({1,1,16},::mlx::core::int32,stream);
+           auto scores=::mlx::core::zeros({1,1,16,16},::mlx::core::float32,stream);
+           if(!oxFillGraph)oxFillUpdates.push_back(st.const_tensor_ref(node.out));
+diff --git a/backends/mlx/runtime/MLXSequenceCache.h b/backends/mlx/runtime/MLXSequenceCache.h
+index 2f57839..4757436 100644
+--- a/backends/mlx/runtime/MLXSequenceCache.h
++++ b/backends/mlx/runtime/MLXSequenceCache.h
+@@ -1,8 +1,11 @@
++#include "ox_probe.h"
+ #include "ox_device.h"
+ #include "ox_device.h"
+ #include "ox_attn.h"
+ #include "ox_fill.h"
+ #include "ox_device.h"
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ #include "ox_frame.h"
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+@@ -242,6 +245,13 @@ class Storage {
+     return slots_;
+   }
+   // Addressable slots in the current view, not the backing allocation size.
++  void measure(probe::KV& stats) const {
++    for (auto* pair : {&buffers_,&ox_shared_}) if (*pair) {
++      stats.add((*pair)->k, ring_);
++      stats.add((*pair)->v, ring_);
++    }
++    if (planes_) std::abort();
++  }
+   int buffer_slots() const {
+     return buffers_ ? buffers_->k.shape(2)
+         : planes_   ? planes_->codes.k.shape(2)
+@@ -759,6 +769,7 @@ class Full final : public KVAttentionPolicy {
+         end-storage.ox_cut()<=storage.buffer_slots();
+ 
+     if(oxSkip) {
++      ox_observe::watch().event("last",0,0,position,n);
+       const KV& planes=storage.buffers();
+       return ::mlx::core::depends({q},{planes.k,planes.v})[0];
+     }
+@@ -782,7 +793,7 @@ class Full final : public KVAttentionPolicy {
+             n<=304 ? ::ox::attn::page_exchange2 :
+                      ::ox::attn::page_prefill;
+         auto result=fn(q,a.k,a.v,b.k,b.v,scale,s);
+-        
++        ox_observe::watch().event("pages",0,0,position,n,end,storage.ox_cut(),storage.buffer_slots());
+         
+         return result;
+       }
+@@ -972,7 +983,7 @@ class DFlash final : public KVAttentionPolicy {
+        q.shape()==::mlx::core::Shape{1,32,16,128}) {
+       const KV& planes=storage.buffers();
+       auto unused=::mlx::core::zeros(q.shape(),q.dtype(),s);
+-      
++      ox_observe::watch().event("fill",0,0,position,context,block_size_);
+       return ::mlx::core::depends({unused},{planes.k,planes.v})[0];
+     }
+ 
+@@ -1053,6 +1064,9 @@ class KVAttentionLayer final : public AttentionLayer {
+   int length() const override {
+     return storage_.length();
+   }
++ public:
++  void measure(probe::KV& stats) const { storage_.measure(stats); }
++ private:
+   QuerySpan query_span(int kv_tokens) const override {
+     require(kv_tokens > 0, "sequence: query span needs positive K/V count");
+     const int count = policy_->query_tokens(kv_tokens);
+@@ -1283,6 +1297,14 @@ class MLXSequenceCache final : public cache::Cache,
+       if(auto* p=dynamic_cast<sequence::detail::KVAttentionLayer*>(l.attention.get()))
+         p->ox_freeze(keep);
+   }
++  void measure(probe::KV& stats) const {
++    stats.hi = std::max(stats.hi, size_t(length()));
++    for (auto& layer : layers_) {
++      auto* a = dynamic_cast<sequence::detail::KVAttentionLayer*>(layer.attention.get());
++      if (!a) std::abort();
++      a->measure(stats);
++    }
++  }
+   MLXSequenceCache(const MLXSequenceCache& source, int keep)
+       : capacity_(source.capacity_) {
+     using sequence::detail::require;
+diff --git a/backends/mlx/runtime/ox_attn.h b/backends/mlx/runtime/ox_attn.h
+index bbedcd4..6110879 100644
+--- a/backends/mlx/runtime/ox_attn.h
++++ b/backends/mlx/runtime/ox_attn.h
+@@ -5,7 +5,7 @@
+ #include <mlx/mlx.h>
+ #include <cstring>
+ #include <cstdlib>
+-
++#include <executorch/examples/models/muse-glimmer/runtime/ox_observe.h>
+ namespace ox::attn {
+ namespace mx=::mlx::core;
+ using namespace ::mlx::core;
+@@ -1473,7 +1473,7 @@ struct DivOp {
+   auto inputs=std::vector<array>{q,k,v,array({scale},float32)};
+   auto out=kernel(inputs,{{1,m,32,128}},{bfloat16},
+       {((m+31)/32)*64,32,1},{2*32,1,1},{},std::nullopt,false,s);
+-  
++  ox_observe::watch().event("global",0,0,k.shape(2)-m,m,k.shape(2),2,int(scale*1000000.f));
+   return mx::transpose(out.front(),{0,2,1,3},s);
+ }
+ 
+@@ -2927,7 +2927,7 @@ struct DivOp {
+   auto inputs=std::vector<array>{q,k,v,array({scale},float32)};
+   auto out=kernel(inputs,{{1,m,32,128}},{bfloat16},
+       {((m+31)/32)*64,32,1},{2*32,1,1},{},std::nullopt,false,s);
+-  
++  ox_observe::watch().event("local",0,0,k.shape(2)-m,m,k.shape(2),2,int(scale*1000000.f));
+   return mx::transpose(out.front(),{0,2,1,3},s);
+ }
+ 
+@@ -4423,6 +4423,7 @@ using namespace metal;
+ )oxatt",false,false);
+   const auto O=ox_split_fold({parts},{{1,8,32,128}},{bfloat16},{8192,1,1},
+       {32,1,1},{},std::nullopt,false,s).front();
++  ox_observe::watch().event("global8",0,0,n-8,8,n,groups,length);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -5954,6 +5955,7 @@ struct DivOp {
+ )oxatt",false,false);
+   const auto O=ox_swa_pv_h2u8_ring_s2n0t0({P,V,offset},{{1,32,8,128}},{bfloat16},{2048,1,1},
+       {64,1,1},{},std::nullopt,false,s).front();
++  ox_observe::watch().event("local8",0,0,first,8,2055,K.shape(2),int(factor*1000000.f));
+   return O;
+ }
+ 
+@@ -15364,7 +15366,7 @@ struct DivOp {
+   const auto O=ox_exchange_w4p0r1f1l0_two({Q,K,V,K1,V1,scale},{{1,m,32,128}},{bfloat16},{((m+15)/16)*128,32,1},
+       {128,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("page_exchange4",0,0,0,m,K.shape(2)+K1.shape(2),K.shape(2),128);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -16860,7 +16862,7 @@ struct DivOp {
+   const auto O=ox_exchange_w2p0r1f1l0_two({Q,K,V,K1,V1,scale},{{1,m,32,128}},{bfloat16},{((m+15)/16)*64,32,1},
+       {64,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("page_exchange2",0,0,0,m,K.shape(2)+K1.shape(2),K.shape(2),64);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -18353,7 +18355,7 @@ struct DivOp {
+   const auto O=ox_exchange_w4p0r1f1l0({Q,K,V,scale},{{1,m,32,128}},{bfloat16},{((m+15)/16)*128,32,1},
+       {128,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("exchange4",0,0,0,m,K.shape(2),K.shape(2),128);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -19846,7 +19848,7 @@ struct DivOp {
+   const auto O=ox_exchange_w2p0r1f1l0({Q,K,V,scale},{{1,m,32,128}},{bfloat16},{((m+15)/16)*64,32,1},
+       {64,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("exchange2",0,0,0,m,K.shape(2),K.shape(2),64);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ inline bool draft_plane(const array& a,int heads,int size) {
+@@ -21375,7 +21377,7 @@ struct DivOp {
+   const auto O=ox_exchange_w4p0r1f1l0_dslots({Q,K,V,K1,V1,offset,scale},{{1,16,32,128}},{bfloat16},{128,32,1},
+       {128,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("dring",0,0,shift,16,K.shape(2),4,0);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ inline array d16(const array& Q,const array& K,const array& V,
+@@ -22866,7 +22868,7 @@ struct DivOp {
+   const auto O=ox_exchange_w4p0r1f1l0_d16({Q,K,V,scale},{{1,16,32,128}},{bfloat16},{128,32,1},
+       {128,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("d16",0,0,0,16,K.shape(2),4,0);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -24399,7 +24401,7 @@ using namespace metal;
+   const auto O=ox_split_fold({parts},{{1,8,32,128}},{bfloat16},{8192,1,1},
+       {32,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("global_xlong",0,0,n-8,8,n,groups,length);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -25895,6 +25897,7 @@ using namespace metal;
+ )oxatt",false,false);
+   const auto O=ox_split_fold({parts},{{1,8,32,128}},{bfloat16},{8192,1,1},
+       {32,1,1},{},std::nullopt,false,s).front();
++  ox_observe::watch().event("global_mid",0,0,n-8,8,n,groups,length);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ 
+@@ -27430,7 +27433,7 @@ using namespace metal;
+   const auto O=ox_split_fold({parts},{{1,8,32,128}},{bfloat16},{8192,1,1},
+       {32,1,1},{},std::nullopt,false,s).front();
+ 
+-
++  ox_observe::watch().event("page_xlong",0,0,n-8,8,n,groups,length);
+   return mx::transpose(O,{0,2,1,3},s);
+ }
+ } // namespace ox::attn
+diff --git a/backends/mlx/runtime/ox_fuse.inc b/backends/mlx/runtime/ox_fuse.inc
+index 1f3d278..efedbc9 100644
+--- a/backends/mlx/runtime/ox_fuse.inc
++++ b/backends/mlx/runtime/ox_fuse.inc
+@@ -949,7 +949,7 @@ inline bfloat4 ox_read(const device bfloat* x,uint row,uint vector,
+       auto y=both(args,{{m,4096},{m,1},result.shape()},{float16,float32,bfloat16},
+           {512,m,1},{512,1,1},{},std::nullopt,false,s);
+       
+-      
++      ox_observe::watch().event("attgate",0,0,0,m,4096,1,0);
+       oxGateCodes->input=y[2];
+       oxGateCodes->ready={y[0],y[1]};
+       st.set_tensor(dst,std::move(y[2]));
+@@ -981,7 +981,7 @@ inline bfloat4 ox_read(const device bfloat* x,uint row,uint vector,
+ )oxatt",false,false);
+     auto y=kernel(args,{result.shape()},{bfloat16},{1024,m,1},{128,1,1},{},std::nullopt,false,s);
+     
+-    
++    ox_observe::watch().event("attgate",0,0,0,m,4096,0,0);
+     st.set_tensor(dst,std::move(y[0]));
+   }
+ };
+diff --git a/backends/mlx/runtime/ox_many.inc b/backends/mlx/runtime/ox_many.inc
+index b9d44db..f7da0f0 100644
+--- a/backends/mlx/runtime/ox_many.inc
++++ b/backends/mlx/runtime/ox_many.inc
+@@ -326,7 +326,9 @@ _helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _
+   auto result=it->second({w,scale,bias,quant[0],quant[1]},{{1,rows,width}},{bfloat16},
+                          {4*groups,8,8*c},{4,8,8},{},std::nullopt,false,s);
+   
+-  
++  if(idx==4327)ox_observe::watch().event("packed",0,0,0,c,rows,width,k);
++  if(cached)ox_observe::watch().event("rescode",0,0,0,rows,k,c,0);
++  if(use_gate)ox_observe::watch().event("gate_quant",0,0,0,rows,k,c,0);
+   st.set_tensor(a.outputs[0],std::move(result[0]));
+ }
+ 
+diff --git a/backends/mlx/runtime/ox_seven.inc b/backends/mlx/runtime/ox_seven.inc
+index a23ee02..c0d0e1f 100644
+--- a/backends/mlx/runtime/ox_seven.inc
++++ b/backends/mlx/runtime/ox_seven.inc
+@@ -58,6 +58,6 @@ _helion_w4a8_fragq2_body(_helion_buffer<short>(w16), _helion_buffer<half>(sc), _
+   auto result=it->second({w,scale,bias,quant[0],quant[1]},{{1,rows,width}},{bfloat16},
+                          {4*groups,8,8*c},{4,8,8},{},std::nullopt,false,s);
+   
+-  
++  ox_observe::watch().event("vocab7",0,0,0,c,rows,width,k);
+   st.set_tensor(a.outputs[0],mx::reshape(result[0],{c,7,width},s));
+ }
+diff --git a/examples/models/muse-glimmer/runtime/mlx_executor.cpp b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+index 38f33c8..738e93b 100644
+--- a/examples/models/muse-glimmer/runtime/mlx_executor.cpp
++++ b/examples/models/muse-glimmer/runtime/mlx_executor.cpp
+@@ -1,3 +1,4 @@
++#include "ox_observe.h"
+ #include <arm_neon.h>
+ #include <array>
+ #include <executorch/backends/mlx/runtime/ox_cohort.h>
+@@ -318,6 +319,7 @@ runtime::Result<MuseGlimmerBackend> MuseGlimmerMLXExecutor::create(
+     // Each cache shares one logical token budget across all sessions.
+     cache_config.capacity = config.max_sessions * session_capacity;
+     cache_config.kv_dtype = static_cast<int>(dtype);
++    ox_observe::watch().event("kv",0,0,0,int(dtype),width,vocab,config.max_sessions);
+     cache_config.max_write = static_cast<int>(width);
+     std::unique_ptr<DFlash> dflash;
+     if (config.use_dflash) {
+@@ -852,6 +854,7 @@ bool MuseGlimmerMLXExecutor::draft(
+     int context_limit,
+     batching::BatchInput* verification) {
+   const int b = dflash_->block;
++  const auto oxStart = ox_observe::us();
+   if (owners.empty() || owners.size() != anchors.size() ||
+       owners.size() > static_cast<size_t>(dflash_->max_owners) ||
+       context_limit < 0 || context_limit > dflash_->context) {
+@@ -953,6 +956,13 @@ bool MuseGlimmerMLXExecutor::draft(
+     }
+     candidate_ids = logits.const_data_ptr<int64_t>();
+     candidate_scores = scores.const_data_ptr<float>();
++    if(verification)for(size_t i=0;i<owners.size();++i) {
++      const int64_t seed=sessions_.at(owners[i]).seed;
++      ox_observe::watch().event("tableids",0,seed,ends[i],k,proposals,counts[i],0,
++          ox_observe::sha(candidate_ids + i*proposals*k,proposals*k*sizeof(int64_t)));
++      ox_observe::watch().event("tablescores",0,seed,ends[i],k,proposals,counts[i],0,
++          ox_observe::sha(candidate_scores + i*proposals*k*k,proposals*k*k*sizeof(float)));
++    }
+   } else if (
+       logits.dim() != 3 || logits.size(0) != 1 || logits.size(1) != q ||
+       logits.size(2) != spec_->vocab_size ||
+@@ -1030,6 +1040,8 @@ bool MuseGlimmerMLXExecutor::draft(
+       }
+     }
+   }
++  ox_observe::watch().event(verification?"draft":"drain",oxStart,
++      sessions_.at(owners.front()).seed,ends.front(),int(owners.size()),c,q,proposals);
+   return true;
+ }
+ 
+@@ -1099,6 +1111,8 @@ bool MuseGlimmerMLXExecutor::speculate(
+         if (j + 1 < b && token == block[j + 1]) {
+           continue;
+         }
++        ox_observe::watch().event("accept",0,state.seed,input.position,
++            int(owners.size()),int(i),b-1,j,ox_observe::sha(block.data(),block.size()*sizeof(block[0])));
+         // Leave the returned correction/bonus uncommitted.
+         if (!rewind(state, position)) {
+           return false;
+@@ -1275,6 +1289,20 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+           }
+         }
+       }
++      auto& ox = ox_observe::watch();
++      const auto oxSeed=sessions_.at(slices.front().sid).seed;
++      const int oxPos=slices.front().position+slices.front().offset;
++      if (!verification && ox.events) {
++        for(const auto& slice:slices) {
++          if(std::holds_alternative<batching::TokenInputPtr>(slice.payload)){
++            const auto& bytes=*std::get<batching::TokenInputPtr>(slice.payload);
++            ox.event("input",0,sessions_.at(slice.sid).seed,slice.position+slice.offset,
++                slice.size,slice.produce_output,int(sizeof(bytes[0])),0,
++                ox_observe::sha(bytes.data()+slice.offset,slice.size*sizeof(bytes[0])));
++          }
++        }
++      }
++      const auto oxCall=ox_observe::us();
+       auto embeddings = embeddings_->materialize(*module_, slices);
+       if (!embeddings.ok() || !*embeddings ||
+           (*embeddings)->scalar_type() != spec_->activation_dtype ||
+@@ -1329,6 +1357,9 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+           data += bytes;
+         }
+       }
++      ox.event(verification?"model":"prompt",oxCall,oxSeed,oxPos,n,rows,
++          int(selected_inputs.size()),int(slices.size()));
++      const auto oxSampling=ox_observe::us();
+       // Consume selected rows once, before the next materialization or forward
+       // reuses the module arena. Dummy prefill logits are discarded.
+       for (size_t row = 0; row < selected_inputs.size(); ++row) {
+@@ -1345,6 +1376,26 @@ bool MuseGlimmerMLXExecutor::execute_impl(
+         // This singleton prediction remains uncommitted until runner feedback.
+         pending.outputs[index] = batching::Output{input.sid, {*token}};
+       }
++      ox.event("sample",oxSampling,oxSeed,oxPos,n,rows,int(selected_inputs.size()),int(verification));
++      if (ox.rows) {
++        bool live=true;
++        for(size_t rr=0;rr<selected_inputs.size();++rr) {
++          auto index=selected_inputs[rr];
++          const auto& in=batch.inputs[index];
++          auto& result=pending.outputs[index];
++          if(!verification || in.offset==0) live=true;
++          if(!live) continue;
++          if(!result || result->tokens.size()!=1) throw std::runtime_error("missing draw");
++          auto& id=result->tokens.front();
++          const int pos=in.position+in.offset+in.size;
++          id=ox.sample(sessions_.at(in.sid).seed,pos,int(id),
++              logits.const_data_ptr<float>()+rr*spec_->vocab_size,spec_->vocab_size,rows,rr);
++          if(verification) {
++            const auto& block=*std::get<batching::TokenInputPtr>(in.payload);
++            if(in.offset+1<block.size()) live=block[in.offset+1]==id;
++          }
++        }
++      }
+     }
+     if (dflash_ && !verification && !speculate(batch, pending)) {
+       return false;
+diff --git a/examples/models/muse-glimmer/runtime/prompt_preparation.cpp b/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
+index 07cc535..38974cd 100644
+--- a/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
++++ b/examples/models/muse-glimmer/runtime/prompt_preparation.cpp
+@@ -607,14 +607,14 @@ serving::ModelPreparationResult prepare_muse_glimmer_input(
+     if (eligible) {
+       std::lock_guard<std::mutex> guard(memo.mutex);
+       if(memo.owner.lock()==spec && memo.tokenizer==&context.tokenizer && memo.key==text) {
+-        
++        std::fprintf(stderr,"Exact text hit %zu\n",text.size());
+         using Result = decltype(context.tokenizer.encode(text,0,0));
+         return Result(std::vector<batching::Token>(memo.value));
+       }
+       if(memo.owner.lock()==spec && memo.tokenizer==&context.tokenizer &&
+           ox_text::registered.load()==&context.tokenizer) {
+         if(auto ids=ox_text::suffix(context.tokenizer,memo.key,memo.value,text)){
+-          
++          std::fprintf(stderr,"Exact text suffix %zu\n",text.size());
+           using Result = decltype(context.tokenizer.encode(text,0,0));
+           memo.key=text;
+           memo.value=*ids;
+@@ -631,7 +631,7 @@ serving::ModelPreparationResult prepare_muse_glimmer_input(
+       memo.value.swap(value);
+       memo.owner=spec;
+       memo.tokenizer=&context.tokenizer;
+-      
++      std::fprintf(stderr,"Exact text store %zu\n",text.size());
+     }
+     return result;
+   };
+diff --git a/extension/llm/serving/serving_runtime.cpp b/extension/llm/serving/serving_runtime.cpp
+index 139cf5c..2111a76 100644
+--- a/extension/llm/serving/serving_runtime.cpp
++++ b/extension/llm/serving/serving_runtime.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ /*
+  * Copyright (c) Meta Platforms, Inc. and affiliates.
+  * All rights reserved.
+@@ -1312,6 +1313,7 @@ struct ServingRuntime::Impl {
+     ox_publish_capture(request);
+     request->text->capture_lane = false;
+     if(ox_per_key() && !request->request.key)ox_seed_pending_.store(false);
++    std::fprintf(stderr,"Exact prefix stored %llu\n",static_cast<unsigned long long>(request->id));
+     capture_lanes_used_.fetch_sub(1);
+   }
+ 
+@@ -1440,6 +1442,10 @@ struct ServingRuntime::Impl {
+       request->text->start_position =
+           static_cast<std::size_t>(session.position());
+       request->text->started = true;
++      std::fprintf(stderr,"Exact prefix lookup %llu %zu %zu %zu %d\n",
++          static_cast<unsigned long long>(request->id),request->text->start_position,
++          size_t(request->text->terminal.stats.prompt_tokens),size_t(capture_lanes_used_.load()),
++          int(!request->request.key));
+     }
+     // The control thread alone owns Session objects. Rejection can invoke the
+     // callback inline before this call returns; the mailbox needs no binding.

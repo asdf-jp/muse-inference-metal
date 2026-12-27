@@ -1,0 +1,113 @@
+diff --git a/_vendor/glimmer/serve.py b/_vendor/glimmer/serve.py
+index 9969d7a..9db979b 100644
+--- a/_vendor/glimmer/serve.py
++++ b/_vendor/glimmer/serve.py
+@@ -338,6 +338,7 @@ class MuseGlimmerServingChat(ServingChat):
+         **kwargs,
+     ):
+         super().__init__(*args, **kwargs)
++        self._ox_count_setup()
+         self._max_image_bytes = max_image_bytes
+         self._max_images = max_images
+         self._allow_video = allow_video
+@@ -352,6 +353,91 @@ class MuseGlimmerServingChat(ServingChat):
+             else REASONING_EFFORTS
+         )
+ 
++    def _ox_count_setup(self):
++        import hashlib
++        import json
++        self._ox_last_count = None
++        self._ox_backend = None
++        backend = getattr(getattr(self._template, "_hf", None), "backend_tokenizer", None)
++        if backend is None or backend.padding or backend.truncation:
++            return
++        data = backend.to_str()
++        if hashlib.sha256(data.encode()).hexdigest() != "7ca7bd18015536698dfdf8bc372502d1d9325071ecd18613b9dae533277d328e":
++            return
++        spec = json.loads(data)
++        split, byte = spec["pre_tokenizer"]["pretokenizers"]
++        model = spec["model"]
++        if (spec["normalizer"] is None and model["type"] == "BPE" and not model["dropout"]
++                and not model["byte_fallback"] and not model["continuing_subword_prefix"]
++                and not model["end_of_word_suffix"] and split["type"] == "Split"
++                and split["behavior"] == "Isolated" and byte["type"] == "ByteLevel"
++                and not byte["add_prefix_space"] and all(t["content"] for t in spec["added_tokens"])):
++            self._ox_backend = backend
++
++    def _ox_count(self, prompt, req):
++        backend = getattr(getattr(self._template, "_hf", None), "backend_tokenizer", None)
++        text = prompt.text
++        offset = self._prompt_token_offset
++        if (backend is None or backend is not self._ox_backend or backend.padding or backend.truncation
++                or type(text) is not str or not text or prompt.segments is not None or not 0 <= offset <= 16):
++            return self._count_prompt_tokens(prompt)
++        requested = req.resolved_max_tokens()
++        if type(requested) is int:
++            if self._uses_default_max_tokens(req):
++                # Skipping the count cannot change the default limit when
++                # even the byte upper bound leaves room for the entire cap.
++                cap = self._default_max_tokens
++                if type(cap) is not int or cap < 1:
++                    return self._count_prompt_tokens(prompt)
++                requested = max(cap, requested)
++            else:
++                # The worker handles -1 (no explicit limit). A single
++                # available position proves count < max_context.
++                requested = max(1, requested)
++            try:
++                if len(text.encode("utf-8")) + offset + requested <= self._max_context:
++                    
++                    return None
++            except UnicodeError:
++                pass
++        if 2048 <= len(text) <= 8 * 1024 * 1024:
++            previous = self._ox_last_count
++            if previous is not None and previous[0] == text and previous[1] == offset:
++                
++                return previous[2]
++            # The pinned byte-BPE tokenizer has isolated pre-tokens.
++            # Recompute lengths for both suffixes; the offset cancels.
++            exact = None
++            if (previous is not None and previous[1] == offset and type(previous[2]) is int
++                    and min(len(text), len(previous[0])) >= 16384):
++                old = previous[0]
++                last = min(len(old), len(text))
++                lower = max(len(old), len(text))
++                lower -= min(lower // 4, 65536)
++                for delta in (128, 1024, 8192, 32768, 65535):
++                    end = last - delta
++                    if end <= lower:
++                        break
++                    cut = text.rfind("\n", max(lower, end - 16384), end) + 1
++                    if cut <= lower or not old.startswith(text[:cut]):
++                        continue
++                    if not all(("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9"
++                                or "\u3041" <= c <= "\u3096" or "\u30a1" <= c <= "\u30fa"
++                                or "\u4e00" <= c <= "\u9fa5") for c in (old[cut], text[cut])):
++                        continue
++                    before = self._template.count_tokens(old[cut:])
++                    after = self._template.count_tokens(text[cut:])
++                    if (type(before) is int and type(after) is int
++                            and previous[2] - offset > before > 0 and after > 0):
++                        pass
++                        exact = previous[2] - before + after
++                    break
++            if exact is None:
++                exact = self._count_prompt_tokens(prompt)
++            self._ox_last_count = (text, offset, exact)
++            return exact
++        return self._count_prompt_tokens(prompt)
++
+     def _preamble_for_parser(self, preamble: str | None) -> str:
+         # When an external template already opened a Harmony channel (such as
+         # ` to=self<|message|>`), prime buffered and streaming parsers with that
+@@ -527,7 +613,7 @@ class MuseGlimmerServingChat(ServingChat):
+         prompt_input = self._with_images(prompt_input, images)
+         count = None
+         if self._max_context:
+-            count = self._count_prompt_tokens(prompt_input)
++            count = self._ox_count(prompt_input, req)
+             if count is not None:
+                 requested = req.resolved_max_tokens()
+                 if count >= self._max_context:

@@ -1,0 +1,69 @@
+{
+  "campaign": {
+    "code": {
+      "bench/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bench/client.py": "bdde3736d5b6c6e323d6cdc416bf333d6915189450f5197772065a0972642806",
+      "bench/fixtures.py": "b54fdb609ad427349dc15df3c625be9df182182963ff2d61b4e7e387269868b0",
+      "bench/observer.py": "9ce38c4ae9036299de42fd555df42185275763a51c3f5ceb95900105978edeee",
+      "bench/one_capture.py": "9233e91cffcf57ba9bc46f99770399abb51337ed9a8e2814c039d6ac54a16dc2",
+      "bench/pressure.py": "a3f5a545922dffc77a5d8cf7c87f47016d70822e44a5509f1c483c7db2b5ed02",
+      "bench/roleplay.py": "3886989f4a2204c53c182537bb7380ac8e99d491c4d05295ba5f5aacead66d3d",
+      "bench/schedule.py": "80e1c3107ebdbae0ecd6149e3c4b1eb538e6e593ea5a7721870ad9d1131fa852",
+      "bench/worker.py": "7b376045269b5213c52aee2099d508fca752656e0440871b1dee264d29a62611",
+      "benchmark.py": "c5f3a0f329ba3b5ab7f3825861041d4f61b6c2366a0da68835a51f6244b20d51"
+    },
+    "harness_sha": "905fe0d6aafc7160cf15076b1acc34eb4b125e13e73b21a0b68a53ea3cebb7a1",
+    "runs": 89
+  },
+  "current": {
+    "code": {
+      "bench/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bench/archive.py": "c900a99876587b8fd9309ffbb2bca68f1ecfa5800aa2acbcc68d724cff7d0061",
+      "bench/client.py": "7ba2822c287e123e529a691ec252538117d8b83a06776214f6844e8bd75fff3c",
+      "bench/fixtures.py": "b54fdb609ad427349dc15df3c625be9df182182963ff2d61b4e7e387269868b0",
+      "bench/low.py": "364ceecfc2291ba581c79b17c9d0d187a02d4dd4604222c3d18ac1deff2c594f",
+      "bench/observer.py": "da067dce215f16d74b2a7a3ba5e2ffcffe1ec7843bdac67522f70127a6296737",
+      "bench/one_capture.py": "77b204463cf0b2dc4889b9c7ebcafca012af6a02acd33a42c52a438654b8e815",
+      "bench/packing.py": "3d07f9903c46b38e7db60e10134872c7f2661c11555f89aab6a5b83981e1dc47",
+      "bench/pressure.py": "a3f5a545922dffc77a5d8cf7c87f47016d70822e44a5509f1c483c7db2b5ed02",
+      "bench/roleplay.py": "3886989f4a2204c53c182537bb7380ac8e99d491c4d05295ba5f5aacead66d3d",
+      "bench/schedule.py": "80e1c3107ebdbae0ecd6149e3c4b1eb538e6e593ea5a7721870ad9d1131fa852",
+      "bench/slot_control.py": "f636b35c3da9cb807c37a7a3e288503ee4e822a54f1a5614f48f97c70adafdd0",
+      "bench/verify.py": "656f458985eab1c9e14d6ad06f419e49b91f01a568cc6d073c21452a12900b5f",
+      "bench/worker.py": "e7a0fda8f79f32af6d68f609b30e82a634db552e24e9dc2246b0cb27f950358c",
+      "benchmark.py": "c5f3a0f329ba3b5ab7f3825861041d4f61b6c2366a0da68835a51f6244b20d51"
+    },
+    "harness_sha": "15984b07394b95535ca45f52570f769ad4bdfc505761e657fc3c75c4baa66b12",
+    "runs": 0
+  },
+  "full-strength": {
+    "code": {
+      "bench/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bench/client.py": "bdde3736d5b6c6e323d6cdc416bf333d6915189450f5197772065a0972642806",
+      "bench/fixtures.py": "b54fdb609ad427349dc15df3c625be9df182182963ff2d61b4e7e387269868b0",
+      "bench/observer.py": "cd560dcdd03d66f246649d2fc2c74bfbd7a70843a9783565398ce2278199d52f",
+      "bench/one_capture.py": "9233e91cffcf57ba9bc46f99770399abb51337ed9a8e2814c039d6ac54a16dc2",
+      "bench/pressure.py": "a3f5a545922dffc77a5d8cf7c87f47016d70822e44a5509f1c483c7db2b5ed02",
+      "bench/roleplay.py": "3886989f4a2204c53c182537bb7380ac8e99d491c4d05295ba5f5aacead66d3d",
+      "bench/schedule.py": "80e1c3107ebdbae0ecd6149e3c4b1eb538e6e593ea5a7721870ad9d1131fa852",
+      "bench/worker.py": "7b376045269b5213c52aee2099d508fca752656e0440871b1dee264d29a62611",
+      "benchmark.py": "c5f3a0f329ba3b5ab7f3825861041d4f61b6c2366a0da68835a51f6244b20d51"
+    },
+    "harness_sha": "c0cff916fb35e283e0b89495282530e60e8991091a03083f80be124dd59afab6",
+    "runs": 12
+  },
+  "pilot": {
+    "code": {
+      "bench/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bench/client.py": "8682172518680c9fc85dc7d6a9844b9c785cc0dee6e61ea350e1d94c65ec50d8",
+      "bench/fixtures.py": "b54fdb609ad427349dc15df3c625be9df182182963ff2d61b4e7e387269868b0",
+      "bench/observer.py": "9ce38c4ae9036299de42fd555df42185275763a51c3f5ceb95900105978edeee",
+      "bench/one_capture.py": "9233e91cffcf57ba9bc46f99770399abb51337ed9a8e2814c039d6ac54a16dc2",
+      "bench/pressure.py": "a3f5a545922dffc77a5d8cf7c87f47016d70822e44a5509f1c483c7db2b5ed02",
+      "bench/worker.py": "7b376045269b5213c52aee2099d508fca752656e0440871b1dee264d29a62611",
+      "benchmark.py": "8f8810e3336ec975b5b3266b1a2abcccf25d7e1b17b7f94edf64bb486f34bf89"
+    },
+    "harness_sha": "10bd2b07045d89b41f934b099fd3f6235678e934cfcfbfa1c15bd9f2fd4ed446",
+    "runs": 1
+  }
+}

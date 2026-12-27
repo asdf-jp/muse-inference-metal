@@ -1,0 +1,18 @@
+{
+  "official": {
+    "muse_glimmer_batching_worker": "0292543b843581dc1bde6ebf50fc6dbe82eb06f8dee156c5cac12e655c1c1d23",
+    "mlx.metallib": "0d7017f30b67f25b4ecb8195cb6e5ca4a91c605e79ce5dbb3857713c092716f0"
+  },
+  "exact": {
+    "muse_glimmer_batching_worker": "4dc0b105b48d61ad1196db1d582aac21a86def0953948b42309533d4f080de35",
+    "mlx.metallib": "0d7017f30b67f25b4ecb8195cb6e5ca4a91c605e79ce5dbb3857713c092716f0"
+  },
+  "test-reference": {
+    "muse_glimmer_batching_worker": "2428040fc702592abe053e0797fe9999a379247dcc1532e043f1d6a4aa01ae4f",
+    "mlx.metallib": "0d7017f30b67f25b4ecb8195cb6e5ca4a91c605e79ce5dbb3857713c092716f0"
+  },
+  "test-exact": {
+    "muse_glimmer_batching_worker": "afc5315e15af57d16e75e4e19d84a4b83d60c8c37e29429625d646b38c593778",
+    "mlx.metallib": "0d7017f30b67f25b4ecb8195cb6e5ca4a91c605e79ce5dbb3857713c092716f0"
+  }
+}

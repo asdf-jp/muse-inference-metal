@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="392" viewBox="0 0 1000 392" role="img" aria-labelledby="title desc">
+<title id="title">Eight questions on one cached 512K document</title><desc id="desc">Median time to finish all requests. Meta rc6 47.09 seconds, Exact 37.22 seconds, Turbo 9.82 seconds</desc>
+<rect width="1000" height="392" rx="18" fill="#0c1a2c"/>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#f5f9ff">
+<text x="36" y="48" font-size="33" font-weight="700" fill="#ffffff" text-anchor="start">Eight questions on one cached 512K document</text>
+<text x="36" y="82" font-size="20" font-weight="400" fill="#b6c8dc" text-anchor="start">Muse Glimmer 1.5 30B   ·   M5 Ultra (80 GPU cores)   ·   256 tokens per request   ·   low</text>
+<text x="36" y="133" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Runtime</text>
+<text x="215" y="133" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Time to finish all eight  ↓</text>
+<text x="958" y="133" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">Speedup</text>
+<text x="36" y="183" font-size="25" font-weight="700" fill="#a3b6cd" text-anchor="start">Meta rc6</text>
+<rect x="215" y="163" width="470.00" height="24" rx="5" fill="#a3b6cd"/>
+<text x="818" y="183" font-size="25" font-weight="500" fill="#ffffff" text-anchor="end">47.09 s</text>
+<text x="958" y="184" font-size="30" font-weight="700" fill="#a3b6cd" text-anchor="end">1.00×</text>
+<text x="36" y="239" font-size="25" font-weight="700" fill="#73b8ff" text-anchor="start">Exact</text>
+<rect x="215" y="219" width="371.47" height="24" rx="5" fill="#73b8ff"/>
+<text x="818" y="239" font-size="25" font-weight="500" fill="#ffffff" text-anchor="end">37.22 s</text>
+<text x="958" y="240" font-size="30" font-weight="700" fill="#73b8ff" text-anchor="end">1.27×</text>
+<text x="36" y="295" font-size="25" font-weight="700" fill="#50e3bb" text-anchor="start">Turbo</text>
+<rect x="215" y="275" width="98.04" height="24" rx="5" fill="#50e3bb"/>
+<text x="818" y="295" font-size="25" font-weight="500" fill="#ffffff" text-anchor="end">9.82 s</text>
+<text x="958" y="296" font-size="30" font-weight="700" fill="#50e3bb" text-anchor="end">4.74×</text>
+<path d="M36 325H964" stroke="#324961"/>
+<text x="36" y="363" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Medians of 5 matched sets. Speedups use per-set ratios. Initial document load excluded.</text>
+</g>
+</svg>

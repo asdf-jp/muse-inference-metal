@@ -1,0 +1,16 @@
+engine,section,requests,tokens,vs_previous,vs_official_ids,vs_official_fields,calls,correct,only
+official,ja,5,992,5,5,5,0,0,0
+official,en,5,992,5,5,5,0,0,0
+official,rp,4,2027,4,4,4,0,0,0
+official,tools,9,1219,9,9,9,9,9,8
+official,all,23,5230,23,23,23,9,9,8
+exact,ja,5,992,5,5,5,0,0,0
+exact,en,5,992,5,5,5,0,0,0
+exact,rp,4,2027,4,4,4,0,0,0
+exact,tools,9,1219,9,9,9,9,9,8
+exact,all,23,5230,23,23,23,9,9,8
+turbo,ja,5,992,5,0,0,0,0,0
+turbo,en,5,992,5,0,0,0,0,0
+turbo,rp,4,2113,4,0,0,0,0,0
+turbo,tools,9,1042,9,0,0,9,9,6
+turbo,all,23,5139,23,0,0,9,9,6
