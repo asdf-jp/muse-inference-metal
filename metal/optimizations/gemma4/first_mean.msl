@@ -1,0 +1,82 @@
+// For a finite normal BF16 with absolute value (128+i)/128 * 2^e,
+// dividing 127 by the significand needs only 128 distinct FP32 values.
+// Restrict the change of exponent to a normal range for all results.
+#define G4_RECIP4(i) 16256.f / i, 16256.f / (i + 1), 16256.f / (i + 2), 16256.f / (i + 3)
+
+#define G4_RECIP16(i) G4_RECIP4(i), G4_RECIP4((i + 4)), G4_RECIP4((i + 8)), G4_RECIP4((i + 12))
+
+constant float first_mean_inverse[128] = {G4_RECIP16(128), G4_RECIP16(144), G4_RECIP16(160), G4_RECIP16(176),
+                                          G4_RECIP16(192), G4_RECIP16(208), G4_RECIP16(224), G4_RECIP16(240)};
+
+// Write only the leading BF16 mean used by the single-bias projection.
+// high keeps invalid inputs visible in the FP32 scale output.
+kernel void g4_first_mean_5(device const ushort4 *input [[buffer(0)]], device uint4 *codes [[buffer(1)]],
+                            device float2 *scales [[buffer(2)]], device bfloat *means [[buffer(3)]],
+                            constant int4 &shape [[buffer(4)]], uint tid [[thread_position_in_grid]]) {
+  constexpr int lanes = 8 / 1;
+  int rows = shape.x, groups = shape.y;
+  int tile = int(tid) / (8 * lanes);
+  if (tile >= rows * groups / 16)
+    return;
+  int y = tile / groups;
+  int row = (int(tid) / lanes) % 8;
+  int lane = int(tid) % lanes;
+  int start = tile + (y * 15 + row) * groups;
+  ushort4 a[2][2 * 1];
+  uint2 maxcode;
+  EXPAND
+  for (int j = 0; j < 2; ++j) {
+    int src = (start + 8 * j * groups) * 16 + lane * (2 * 1);
+    ushort4 val = 0;
+    EXPAND
+    for (int k = 0; k < 2 * 1; ++k) {
+      a[j][k] = input[src + k];
+      val = max(val, ushort4(a[j][k] & ushort4(0x7fffu)));
+    }
+    maxcode[j] = uint(max(max(val.x, val.y), max(val.z, val.w)));
+  }
+  EXPAND
+  for (int mask = 1; mask < lanes; mask *= 2)
+    maxcode = max(maxcode, simd_shuffle_xor(maxcode, mask));
+  float2 high = as_type<float2>(maxcode << 16);
+  float2 sum = 0.f;
+  uint4 words[1];
+  EXPAND
+  for (int j = 0; j < 2; ++j) {
+    float u = high[j];
+    uint e = maxcode[j] >> 7;
+    bool ordinary = e >= 9 && e <= 246;
+    float inv;
+    inv = u > 0.f ? precise::divide(127.f, u) : 0.f;
+    EXPAND
+    for (int k = 0; k < 2 * 1; ++k) {
+      float4 x = float4(as_type<bfloat4>(a[j][k]));
+      float4 q;
+      if (ordinary) {
+        q = rint(x * inv);
+      } else {
+        q = e == 255
+                ? float4(0.f)
+                : clamp(rint(isfinite(inv) ? x * inv : precise::divide(x, float4(u)) * 127.f), -127.f, 127.f);
+      }
+      words[k / 2][2 * (k & 1) + j] = as_type<uint>(char4(q));
+      sum[j] += (q.x + q.y) + (q.z + q.w);
+    }
+  }
+  EXPAND
+  for (int i = 0; i < 1; ++i) {
+    int slab = lane * 1 + i;
+    int dst = (row & 3) * 2 + (row & 4) * 4 + (slab & 1) + (slab & 2) * 4;
+    codes[(tile * 2 + slab / 4) * 32 + dst] = words[i];
+  }
+  EXPAND
+  for (int mask = 1; mask < lanes; mask *= 2)
+    sum += simd_shuffle_xor(sum, mask);
+  if (!lane) {
+    float2 scale = precise::divide(high, float2(127.f));
+    float2 mean = scale * (sum / 64.f);
+    scales[tile * 8 + row] = select(scale, float2(as_type<float>(0x7fc00000u)), maxcode >= uint2(0x7f80u));
+    means[start] = bfloat(mean.x);
+    means[start + 8 * groups] = bfloat(mean.y);
+  }
+}

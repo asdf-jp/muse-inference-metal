@@ -1,0 +1,216 @@
+// Two heads, two D256 reductions per score, four 32-key MPP fragments.
+// The QK sum for 256 signed bytes fits a signed 24-bit integer. Leave the
+// final sum in INT32 and the online accumulator and correction in FP32.
+inline int4 g4_combine_256(threadgroup packed_uint3 *dot, int group, int at) {
+  int pos = group * 256 + at;
+  return unpack_dot24(dot[pos]) + unpack_dot24(dot[pos + 128]);
+}
+
+template <int opening>
+[[kernel, max_total_threads_per_threadgroup(512)]]
+void g4_relay128(device const uint2 *query [[buffer(0)]], device const uint4 *key [[buffer(1)]],
+                 device const uint4 *value [[buffer(2)]], device const float *qs [[buffer(3)]],
+                 device const float *ks [[buffer(4)]], device const float *vs [[buffer(5)]],
+                 device conditional_t<opening == 0, bfloat, float> *out [[buffer(6)]],
+                 constant int2 &shape [[buffer(7)]], uint2 tile [[threadgroup_position_in_grid]],
+                 uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  constexpr int parts = 2, panels = 4 / parts;
+
+  const int length = shape.x, rows = shape.y, m = ((rows + 31) & -32), n = ((length + 31) & -32);
+  const int d = int(simd), h = d % 2, which = (d / 2) & 1, segment = d / 4;
+  const int chunks = (rows + 15) / 16;
+  const int group = (tile.y / 4);
+  const int seq = (((tile.y % 4) * chunks + int(tile.x)));
+  const int block = (chunks - 1 - seq / 4);
+  const int head = group * 8 + 2 * (seq % 4), start = block * 16, center = length - rows + start;
+  const int end = min(length, center + 16);
+  const int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+  const int index = row * 8 + col / 4;
+  uint4 q[8];
+  UNROLL
+  for (int f = 0; f < 8; ++f) {
+    int addr = ((head + which) * m + start + row) * 64 + h * 32 + f * 4 + col / 4;
+    auto x = query[addr], y = query[addr + 8 * 64];
+    q[f] = uint4(x.x, y.x, x.y, y.y);
+  }
+  using Cell = packed_uint3;
+  threadgroup Cell dot[2048];
+  threadgroup uint scratch[(1024 + 64 * parts)];
+  auto digits = scratch;
+  auto scales = reinterpret_cast<threadgroup float2 *>(digits + 1024);
+  F acc[2][2] = {};
+  const int who = (d % 8) * 2 + int(lane >> 4), take = (lane >> 3) & 1, at = who * 8 + (lane & 7);
+  const int j = 4 * (lane & 15), side = d / 8;
+  float high = -1.e30f, total = 0.f, bias = 0.f;
+  const float g = qs[(head + side) * m + start + who] * 1.44269504089f;
+  uint4 next[1];
+  {
+    int first = group * n + (opening + segment * 32 < n ? opening + segment * 32 : 0);
+    UNROLL
+    for (int t = 0; t < 1; ++t)
+      next[t] = key[first * 32 + h * 512 + int(lane) + t * 32];
+  }
+  for (int base = opening; base < end; base += 128) {
+    int first = group * n + base;
+    int job = (first + ((base + segment * 32 < n) ? segment * 32 : 0)) * 32 + h * 512 + int(lane);
+    uint4 k[16];
+    UNROLL
+    for (int t = 0; t < 16; ++t)
+      k[t] = t < 1 ? next[t] : key[job + 32 * t];
+
+    int slot = (which * 4 + segment) * 2 + h;
+    paired_score8<8, true>(q, k, dot + slot * 128, index);
+    int stride[4];
+    UNROLL
+    for (int u = 0; u < 4; ++u)
+      stride[u] = (base + 32 * u < n) ? 32 * u : 0;
+    auto src = value + 32 * (first + 2 * d) + int(lane);
+    uint4 rhs[8];
+    UNROLL
+    for (int t = 0; t < 4; ++t)
+      rhs[t] = src[32 * (stride[t / 2] + t % 2)];
+    float4 gain[2], level[2], weight[2];
+    UNROLL
+    for (int u = 0; u < 2; ++u) {
+      int ix = first + stride[2 * u + take] + (j & 31);
+      gain[u] = *reinterpret_cast<device const float4 *>(ks + ix);
+      weight[u] = *reinterpret_cast<device const float4 *>(vs + ix);
+      level[u] = *reinterpret_cast<device const float4 *>(vs + 4 * n + ix);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float4 x[2];
+    UNROLL
+    for (int u = 0; u < 2; ++u) {
+      int r = 4 * side + 2 * u + take;
+      x[u] = float4(g4_combine_256(dot, r, at)) * g * gain[u];
+    }
+
+    if (base + 128 > center) {
+      UNROLL
+      for (int u = 0; u < 2; ++u)
+        x[u] = select(float4(-1.e30f), x[u],
+                      base + u * 64 + j + int4(0, 1, 2, 3) < min(length, center + who + 1));
+    }
+    UNROLL
+    for (int i = 0; i < parts; ++i) {
+      float pivot = -1.e30f;
+      UNROLL
+      for (int u = 0; u < 2 / parts; ++u) {
+        float4 t = x[i + u] + level[i + u] + 6.f;
+        pivot = max(pivot, max(max(t.x, t.y), max(t.z, t.w)));
+      }
+      UNROLL
+      for (int z = 1; z < 16; z *= 2)
+        pivot = max(pivot, simd_shuffle_xor(pivot, z));
+      float peak = max(high, pivot), r, c;
+      r = fast::exp2(high - peak);
+      c = fast::exp2(pivot - peak);
+      high = peak;
+      float s = c * (1.f / (64.f * 255.f));
+      float m0 = 0.f, m1 = 0.f;
+      UNROLL
+      for (int t = 0; t < 2 / parts; ++t) {
+        int u = i + t;
+        float4 p;
+        p = pivot > -1.e29f ? fast::exp2(x[u] - pivot) : float4(0.f);
+        float4 y = clamp(rint(p * weight[u] * (64.f * 255.f)), 0.f, 255.f);
+        int chunk = 4 * side + 2 * u + take;
+        digits[chunk * 128 + at] = as_type<uint>(uchar4(y));
+        m0 += (p.x + p.y) + (p.z + p.w);
+        m1 += (y.x + y.y) + (y.z + y.w);
+      }
+      total = fma(total, r, m0 * c);
+      bias = fma(bias, r, m1 * s);
+      if (!(lane & 15))
+        scales[32 * i + 16 * side + who] = float2(r, s);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    {
+      int advance = base + 128 + 32 * segment;
+      int job = (group * n + (advance < n ? advance : 0)) * 32 + h * 512 + int(lane);
+      UNROLL
+      for (int t = 0; t < 1; ++t)
+        next[t] = key[job + t * 32];
+    }
+    UNROLL
+    for (int t = 4; t < 8; ++t)
+      rhs[t] = src[32 * (stride[t / 2] + t % 2)];
+    UNROLL
+    for (int i = 0; i < parts; ++i) {
+
+      uint4 left[2][panels];
+      float2 multiplier[2];
+      UNROLL
+      for (int a = 0; a < 2; ++a) {
+        float2 first_scale = scales[32 * i + 16 * a + row];
+        float2 last_scale = scales[32 * i + 16 * a + row + 8];
+        float2 corr(first_scale.x, last_scale.x);
+        if ((simd_any(any(corr != 1.f)))) {
+          UNROLL
+          for (int u = 0; u < 2; ++u) {
+            UNROLL
+            for (int t = 0; t < 8; ++t)
+              acc[a][u][t] *= corr[t / 4];
+          }
+        }
+        auto prob = left[a];
+        UNROLL
+        for (int t = 0; t < panels; ++t) {
+          int chunk = 4 * a + panels * i + t;
+          auto v = digits + 128 * chunk + index;
+          prob[t] = uint4(v[0], v[64], v[4], v[68]);
+        }
+        multiplier[a] = float2(first_scale.y, last_scale.y);
+        add_panel_pair<true, true, panels, true>(prob, rhs + i * 2 * panels, multiplier[a], acc[a][0],
+                                                 acc[a][1]);
+      }
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int z = 1; z < 16; z *= 2) {
+    total += simd_shuffle_xor(total, z);
+    bias += simd_shuffle_xor(bias, z);
+  }
+  if (!(lane & 15)) {
+    if constexpr (opening) {
+      if (start + who < rows) {
+        int p = (start + who) * 32 + head + side;
+        out[rows * 16384 + p * 2] = high;
+        out[rows * 16384 + p * 2 + 1] = total;
+      }
+      scales[16 * side + who] = float2(1.f, 128.f * bias);
+    } else
+      scales[16 * side + who] = float2(1.f / total, 128.f * bias);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int a = 0; a < 2; ++a) {
+    UNROLL
+    for (int i = 0; i < 2; ++i) {
+      int pos = start + row + i * 8;
+      if (pos >= rows)
+        continue;
+      int addr = (pos * 32 + head + a) * 512 + d * 32 + col, j = i * 4;
+      float2 f = scales[16 * a + row + i * 8];
+      UNROLL
+      for (int t = 0; t < 2; ++t) {
+        auto y = acc[a][t];
+        float4 val = float4(y[j], y[j + 1], y[j + 2], y[j + 3]) - f.y;
+        if constexpr (opening)
+          *reinterpret_cast<device float4 *>(out + addr + 16 * t) = val;
+        else
+          *reinterpret_cast<device bfloat4 *>(out + addr + 16 * t) = bfloat4(f.x * val);
+      }
+    }
+  }
+}
+
+template [[host_name("g4_pair512_372")]] kernel void
+g4_relay128<0>(device const uint2 *, device const uint4 *, device const uint4 *, device const float *,
+               device const float *, device const float *, device bfloat *, constant int2 &, uint2, uint,
+               uint);
+template [[host_name("g4_pair512_383")]] kernel void
+g4_relay128<128>(device const uint2 *, device const uint4 *, device const uint4 *, device const float *,
+                 device const float *, device const float *, device float *, constant int2 &, uint2, uint,
+                 uint);

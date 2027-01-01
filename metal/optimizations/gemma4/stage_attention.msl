@@ -1,0 +1,77 @@
+// Output of one 16-query by 64-channel region. Directly write the
+// activation operand for the next affine projection. Keep the BF16
+// attention output rounding and both pieces of the per-group mean.
+// One allocation contains the byte codes, FP32 gains, and BF16 means.
+template <bool paired>
+inline void stage_attention(device bfloat *dst, thread F *values, float2 inverse, int rows, int start,
+                            int row, int group, int groups, int lane) {
+  const int count = rows * groups;
+  auto bytes = reinterpret_cast<device uint2 *>(dst);
+  auto gains = reinterpret_cast<device float2 *>(dst + count * 32);
+  auto means = dst + count * 34;
+  int here = (start + row) * groups + group;
+  int tile = start / 16 * groups + group;
+  int ix = tile * 128 + (lane & 22) * 2 + ((lane & 8) >> 2);
+  float2 high(0.f), sum(0.f);
+  bfloat4 data[4][2];
+  bool bad[2] = {false, false};
+  UNROLL
+  for (int f = 0; f < 4; ++f) {
+    F y = values[f];
+    UNROLL
+    for (int h = 0; h < 2; ++h) {
+      int j = 4 * h;
+      data[f][h] = bfloat4(float4(y[j], y[j + 1], y[j + 2], y[j + 3]) * inverse[h]);
+      float4 a = float4(data[f][h]);
+      bad[h] |= any((as_type<uint4>(a) & 0x7f800000u) == 0x7f800000u);
+      high[h] = max(high[h], abs_maximum(a));
+    }
+  }
+  UNROLL
+  for (int j = 0; j < 2; ++j)
+    if (bad[j])
+      high[j] = as_type<float>(0x7f7fffffu);
+  high = max(high, simd_shuffle_xor(high, 1));
+  high = max(high, simd_shuffle_xor(high, 8));
+  float2 scale = precise::divide(high, float2(127.f));
+  float2 inv = precise::divide(float2(127.f), select(float2(1.f), high, high > 0.f));
+  uint2 codes[4];
+  UNROLL
+  for (int f = 0; f < 4; ++f) {
+    UNROLL
+    for (int j = 0; j < 2; ++j) {
+      float4 a = float4(data[f][j]);
+      bool failed = high[j] == as_type<float>(0x7f7fffffu);
+      float4 z =
+          failed ? float4(0.f)
+                 : clamp(rint(isfinite(inv[j]) ? a * inv[j] : precise::divide(a, float4(high[j])) * 127.f),
+                         -127.f, 127.f);
+      codes[f][j] = as_type<uint>(char4(z));
+      sum[j] += (z.x + z.y) + (z.z + z.w);
+    }
+    if constexpr (!paired)
+      bytes[ix + 64 * (f / 2) + 16 * (f % 2) + (lane & 1)] = codes[f];
+  }
+  if constexpr (paired) {
+    UNROLL
+    for (int i = 0; i < 2; ++i) {
+      uint2 lo = codes[2 * i], hi = codes[2 * i + 1];
+      uint2 other = simd_shuffle_xor(lane & 1 ? lo : hi, 1);
+      auto pair = lane & 1 ? uint4(other, hi) : uint4(lo, other);
+      *reinterpret_cast<device uint4 *>(bytes + ix + 64 * i + 16 * (lane & 1)) = pair;
+    }
+  }
+  sum += simd_shuffle_xor(sum, 1);
+  sum += simd_shuffle_xor(sum, 8);
+  if (!(lane & 9)) {
+    float2 mean = scale * (sum / 64.f);
+    bfloat2 top = bfloat2(mean);
+    bfloat2 tail = bfloat2(mean - float2(top));
+    gains[tile * 8 + row] =
+        select(scale, float2(as_type<float>(0x7fc00000u)), high == float2(as_type<float>(0x7f7fffffu)));
+    means[here] = top.x;
+    means[here + 8 * groups] = top.y;
+    means[count + here] = tail.x;
+    means[count + here + 8 * groups] = tail.y;
+  }
+}

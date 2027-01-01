@@ -1,0 +1,74 @@
+// Narrow W4 output, K multiple of 512, affine group length 64.
+// Each simdgroup owns one, two or four columns. Do not join partial
+// output fragments in a separate pass. Keep groups small enough to
+// issue more than 32 workgroups on the full 1,024-column projection.
+template <int rows, int outputs, int math_mode>
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void g4_draft_vector(device const bfloat4 *x [[buffer(0)]], device const ushort4 *weights [[buffer(1)]],
+                     device const bfloat *scales [[buffer(2)]], device const bfloat *biases [[buffer(3)]],
+                     device bfloat *output [[buffer(4)]], constant int2 &dims [[buffer(5)]],
+                     uint tid [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  uint base = (tid / 32) * outputs;
+  float y[rows][outputs] = {};
+  constexpr float4 multiplier(1.f, 0x1p-4f, 0x1p-8f, 0x1p-12f);
+  constexpr ushort4 selector(15, 240, 3840, 61440);
+  uint pitch = uint(dims.x) / 16;
+  for (uint pos = lane; pos < pitch; pos += 32) {
+    float4 block[rows][4];
+    float mass[rows];
+#pragma clang loop unroll(full)
+    for (int i = 0; i < rows; ++i) {
+      float4 subtotal = 0.f;
+#pragma clang loop unroll(full)
+      for (int s = 0; s < 4; ++s) {
+        float4 v = float4(x[(i * pitch + pos) * 4 + s]);
+        subtotal += v;
+        block[i][s] = v * multiplier;
+      }
+      mass[i] = dot(subtotal, float4(1.f));
+    }
+#pragma clang loop unroll(full)
+    for (int j = 0; j < outputs; ++j) {
+      uint ix = (base + j) * pitch + pos;
+      ushort4 word = weights[ix];
+      float scale = float(scales[ix / 4]), bias = float(biases[ix / 4]);
+      float4 unpacked[4];
+#pragma clang loop unroll(full)
+      for (int s = 0; s < 4; ++s)
+        unpacked[s] = float4(ushort4(word[s]) & selector);
+#pragma clang loop unroll(full)
+      for (int i = 0; i < rows; ++i) {
+        float product = 0.f;
+        {
+#pragma clang loop unroll(full)
+          for (int s = 0; s < 4; ++s)
+            product += dot(block[i][s], unpacked[s]);
+        }
+        if constexpr (math_mode == 2)
+          y[i][j] += fma(product, scale, mass[i] * bias);
+        else {
+          y[i][j] = fma(product, scale, fma(mass[i], bias, y[i][j]));
+        }
+      }
+    }
+  }
+#pragma clang loop unroll(full)
+  for (int i = 0; i < rows; ++i) {
+#pragma clang loop unroll(full)
+    for (int j = 0; j < outputs; ++j) {
+      float value = simd_sum(y[i][j]);
+      if (!lane)
+        output[i * dims.y + base + j] = bfloat(value);
+    }
+  }
+}
+
+template [[host_name("g4_draft_vector_122")]] kernel void
+g4_draft_vector<1, 2, 2>(device const bfloat4 *, device const ushort4 *, device const bfloat *,
+                         device const bfloat *, device bfloat *, constant int2 &, uint, uint);
+template [[host_name("g4_draft_vector_210")]] kernel void
+g4_draft_vector<2, 1, 0>(device const bfloat4 *, device const ushort4 *, device const bfloat *,
+                         device const bfloat *, device bfloat *, constant int2 &, uint, uint);
+template [[host_name("g4_draft_vector_310")]] kernel void
+g4_draft_vector<3, 1, 0>(device const bfloat4 *, device const ushort4 *, device const bfloat *,
+                         device const bfloat *, device bfloat *, constant int2 &, uint, uint);

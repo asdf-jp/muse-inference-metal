@@ -1,0 +1,60 @@
+// One to three draft rows. Each lane consumes 16 weights from one
+// affine group. Share scales and unpacked codes across the row batch.
+// A head can export six winners per 32 columns instead of dense logits.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void g4_draft_affine_420(device const bfloat4 *x [[buffer(0)]], device const uint *w [[buffer(1)]],
+                         device const bfloat *scale [[buffer(2)]], device const bfloat *bias [[buffer(3)]],
+                         device uint *out [[buffer(4)]], constant int2 &dims [[buffer(5)]],
+                         uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+  const int width = dims.x;
+  const int k = (dims.y);
+  const int col = int(tg) * 32 + int(sg) * 4;
+  float sums[2][4] = {};
+  for (int offset = int(lane) * 16; offset < k; offset += 512) {
+    float4 a[2][4];
+    float total[2];
+    EXPAND
+    for (int r = 0; r < 2; ++r) {
+      float4 tmp(0.f);
+      EXPAND
+      for (int t = 0; t < 4; ++t) {
+        float4 f = float4(x[(r * k + offset) / 4 + t]);
+        tmp += f;
+        f *= float4(1.f, 1.f / 16.f, 1.f / 256.f, 1.f / 4096.f);
+        a[r][t] = f;
+      }
+      total[r] = dot(tmp, float4(1.f));
+    }
+    EXPAND
+    for (int c = 0; c < 4; ++c) {
+      uint base = uint((col + c) * k + offset);
+      float s = float(scale[base / 64]), b = float(bias[base / 64]);
+      float4 values[4];
+      {
+        ushort4 data = as_type<ushort4>(*reinterpret_cast<device const uint2 *>(w + base / 8));
+        EXPAND
+        for (int t = 0; t < 4; ++t)
+          values[t] = float4(ushort4(data[t]) & ushort4(15, 240, 3840, 61440));
+      }
+      EXPAND
+      for (int r = 0; r < 2; ++r) {
+        float v = 0.f;
+        EXPAND
+        for (int t = 0; t < 4; ++t)
+          v += dot(a[r][t], values[t]);
+        sums[r][c] = fma(v, s, fma(total[r], b, sums[r][c]));
+      }
+    }
+  }
+  EXPAND
+  for (int r = 0; r < 2; ++r) {
+    EXPAND
+    for (int c = 0; c < 4; ++c) {
+      bfloat f = bfloat(simd_sum(sums[r][c]));
+      if (!lane) {
+        reinterpret_cast<device bfloat *>(out)[r * width + col + c] = f;
+      }
+    }
+  }
+}

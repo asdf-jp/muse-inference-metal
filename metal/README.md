@@ -1,6 +1,53 @@
-# Glimmer on Apple silicon
+# Text inference on Apple silicon
 
-[Overview](../README.md) · [日本語](docs/ja.md) · [Build requirements](docs/build.md) · [Benchmarks](docs/performance.md) · [Compatibility](docs/rc7.md)
+[Overview](../README.md) · [日本語](docs/ja.md) · [Glimmer builds](docs/build.md) · [Gemma setup](docs/gemma4.md) · [Server design](docs/source-map.md)
+
+Choose a launcher and keep its Python environment separate. Both serve `/health`, `/v1/models` and `/v1/chat/completions` through the same pinned muse-inference rc7 HTTP implementation. Stop the active server before switching models.
+
+| | Glimmer 1.5 30B | Gemma 4 31B IT |
+|---|---|---|
+| Launcher | `glimmer.py` | `gemma4.py` |
+| Local server | `127.0.0.1:18761` | `127.0.0.1:18762` |
+| Options | `--variant exact` or `turbo` | `--profile standard` (default) or `turbo` |
+| Inputs | [ExecuTorch export](model.lock.json) | [MLX target and BF16 Assistant](optimizations/gemma4/models.lock.json) |
+| Execution | Native batching worker | One serialized MLX worker with a bounded queue |
+| Performance | [Charts](../README.md#glimmer-performance) · [Glimmer benchmarks](docs/performance.md) | [Charts](../README.md#gemma-performance) · [Gemma measurements](docs/gemma4-results.md) |
+
+## One text client for both models
+
+With either server running, use [the same Python client](examples/text_chat.py) in either locked environment. It reads `/health` and `/v1/models`, then calls `muse_inference.Client.chat`. Choose the port of the **one** running server. The reply goes to stdout. The model ID, stop reason and total token count go to stderr.
+
+```sh
+# Gemma
+python examples/text_chat.py --port 18762 "Explain the colour of the sky in two sentences."
+# Glimmer
+python examples/text_chat.py --port 18761 "Explain the colour of the sky in two sentences."
+```
+
+For streaming and full conversations, see the [Gemma API](docs/gemma4-api.md) and [Glimmer usage](#glimmer-15-30b).
+
+## Gemma quick start
+
+Read the [setup guide](docs/gemma4.md) ([日本語](docs/gemma4-ja.md)) and [model terms](docs/distribution.md#gemma-models-and-tools) before downloading the standard IT checkpoint and Assistant. Use macOS 27 arm64, an 80-core M5 Ultra, the Xcode Metal Toolchain and Python 3.12. From this directory, run
+
+```sh
+python3.12 -m venv .venv-gemma4
+source .venv-gemma4/bin/activate
+python -m pip install --only-binary=:all: --require-hashes -r optimizations/gemma4/requirements.lock
+python -m pip check
+python gemma4.py build
+python gemma4.py model --download
+python gemma4.py prepare
+python gemma4.py check
+python gemma4.py chat --prompt "朝の港を一文で描いてください。"
+python gemma4.py serve
+```
+
+The commands above use **Standard** with a Japanese draft. For English or code, try `--draft full` on Standard. For **Turbo**, [calibrate the Assistant locally](docs/gemma4.md#turbo) before adding `--profile turbo` to `chat` or `serve`. [Compare profiles](docs/gemma4-results.md) · [Text chat, SSE and sessions](docs/gemma4-api.md) · [Verification](docs/gemma4-checks.md)
+
+## Glimmer 1.5 30B
+
+The remaining instructions use Glimmer's `.venv` and its own `requirements.lock`. [Glimmer compatibility](docs/rc7.md)
 
 ## Build
 

@@ -1,0 +1,296 @@
+{
+  "mixed/standard/full/none": {
+    "english": {
+      "decisions": "a415ebd1e994be9218ce9108f383c20fbcf4d49129ef0664cda4c4c46cc1d74c",
+      "generated": 421,
+      "history": "97e94c9d9da4aa7b5cea6e5132bbdf64af561918920cf5489658a85da3b070a8",
+      "rows": 2334,
+      "scores": "b582a62dd48107b8485fe6b8de4eb22ba73e16dc57750a66d24ececc123cad11",
+      "turns": 2
+    },
+    "ja-1-32": {
+      "decisions": "c593227877ae1a45ec75bef1cac7b6b6245f52c8a47178b976510688392e11e9",
+      "generated": 442,
+      "history": "54023d7a4e1723d477c4b9ba92f04fd75af1ea68b4062563a6809aeed3ed19f7",
+      "rows": 2025,
+      "scores": "7d6051d968bbe699c80791818d3fc66072ed70737653466c5bba1f29fd3b9807",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "8f52cea0d9a05e914ccc3b81d20d4ed37a07620aeb682c4e529518c93f42c1ac",
+      "generated": 256,
+      "history": "0a1cb9102952fbeda76c280f59dd9d9e7080c0c33acfb8c94c484930119e4ed3",
+      "rows": 1457,
+      "scores": "7b0a75519c8396aa71459a93ea2de709547c411150cf8e5c988afd8b2c056b9b",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "5b2726d430fc87de714d6bb29375e03d441b3e36d91b102781196acc2ef724c4",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "2f6f93db714d7f4ba1dcbc9fc60a72c7185f6064460d9b4175ae0bd222f5f697",
+      "turns": 1
+    }
+  },
+  "mixed/standard/japanese/none": {
+    "english": {
+      "decisions": "da3623d0f2e4962162adba5957917d0c560f38ec2e5554d59031e7969fd714d9",
+      "generated": 428,
+      "history": "8f76770d43b6c9aa2f41d224c4bd6b6fc8b0f633f406a83584551c236d43b059",
+      "rows": 2658,
+      "scores": "e0b6bb22734abf3b707e6b56998003be198990ae3d1b229e1e6a2a58bc97e54a",
+      "turns": 2
+    },
+    "ja-0-16": {
+      "decisions": "e80b6086107fb9d342bdca766cf41526566acaec99fb64786ac92d3c25dc441c",
+      "generated": 453,
+      "history": "78c98c5136af90b52ae87da21b15c643e54f960f03ef5a7c6d1938c3a9383445",
+      "rows": 2521,
+      "scores": "f7bb378f5f378c29177f27e5463dae2aeae547d7dc0458497284880d9a30866e",
+      "turns": 5
+    },
+    "ja-0-32": {
+      "decisions": "e1bd87ed890a17ddd9ea240fdd265d4e4fe87209bef77a93348d450f1a79d0cf",
+      "generated": 412,
+      "history": "c6f1b37ea595ae49bef6b8e0e052650a3a3a73dbffde10da68afe30edd068f3e",
+      "rows": 1985,
+      "scores": "3b6e79fbd59ab4110e942aa1b58b2622019cd45b6e1f35cf489f61d48c1abd7b",
+      "turns": 5
+    },
+    "ja-1-32": {
+      "decisions": "6959469885d2fc594c0d48723198780d2f1c0333697f2b0096d8f9243cc462b9",
+      "generated": 397,
+      "history": "632476b635e4fbb4374501e7ee9a0f96b408c2ccdb245c95cbd7b2b13a149379",
+      "rows": 1745,
+      "scores": "150df99d382f233be671b21131ee61fee486f3166c61d254aeda1e1c0eb315a6",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "11ff8870abb10ba6feb9706dcd8d96fc7740c548f4e3ecdf60dd64d5d8d406df",
+      "generated": 256,
+      "history": "0a1cb9102952fbeda76c280f59dd9d9e7080c0c33acfb8c94c484930119e4ed3",
+      "rows": 1439,
+      "scores": "0bd0c254889daa32dc8b9f5fabba780906a1dbc5df388dc2672fd525b28fbab2",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "79059e79a4f43a7f8981f09a769853e4d8a251e14dcdb0ff7736619f12a27d9f",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "c29cd314c58d1b56b2263ffaeff5fd3a309a67736c0e61b101ec5f26f0baca76",
+      "turns": 1
+    }
+  },
+  "mixed/turbo/japanese/mixed": {
+    "english": {
+      "decisions": "36bcec9b37771c1d1eaa07d84e7591695fa79f86b5953392ed6003ba19efae95",
+      "generated": 426,
+      "history": "dc7f73338bc9cf20472e240cc5675228cc8c080cf74c423ae8410a1018f586d0",
+      "rows": 2708,
+      "scores": "a769ed8b5740f5e782d8a302efbb46db2fe76f2ecff22b8689131f177ba8d8dd",
+      "turns": 2
+    },
+    "ja-0-16": {
+      "decisions": "37abd4216d1c2e733d6e523bb22e85bb5140a861e5edd562be49e9c065545f13",
+      "generated": 405,
+      "history": "cab8438e6ba6f216c23a89633b73cc3d79af23ffa4f50833179c9c6bcd296289",
+      "rows": 2093,
+      "scores": "760c41a58a7ff3b60d00d001b0e3d33d37e3604e4b7b36587c53d265f2f66175",
+      "turns": 5
+    },
+    "ja-0-32": {
+      "decisions": "30aae04aeb37d16adbc7b47cd87a0f8cb0c0ee0032020d86777c43568f43286b",
+      "generated": 424,
+      "history": "caa65d5d3c90519b6e4211d8929e05c7d6553f7ebc8fd76638d5e86b684cc3b3",
+      "rows": 2113,
+      "scores": "cbc181bd5a9bbb5810d10b47abb0c685862ff7ebf0483db2791ec9fca4ab5bce",
+      "turns": 5
+    },
+    "ja-1-32": {
+      "decisions": "5ba98d2342eb861f80410995e3d72acfdf4915b6174be658c18b951b2dd81bae",
+      "generated": 311,
+      "history": "a2a31f9877db8f33abd9ccc5ecc3c8c0561d448086e8cca5c42f36094d293c7d",
+      "rows": 1425,
+      "scores": "557137781e1fc24e9f04157dd15af56089641da524299875a64ad59016bcf3d0",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "b7c798fa484993fd56e328722fd7816e7b0d2a141c955223565e033a7a1eb0bf",
+      "generated": 274,
+      "history": "754aac51f7ad2d45ddf620b6ec4bb30773873682d2e8bdee3fb290009914d4d6",
+      "rows": 1595,
+      "scores": "9577ad0157935201c1fd81069d953914e4744ebedb323f3726ad845ef5dce388",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "014093d644f61351379f875c2cc74eb6ec6f41bf3b3cbb9ae2231cbd1bc30c65",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "a9e4445bf5a399a42df3c7dabf765162a0ad945dbbf54f153451a035226e37d6",
+      "turns": 1
+    }
+  },
+  "standard/standard/full/none": {
+    "english": {
+      "decisions": "810e46d27c5194ac8fc02591bdbf8ca6401e6885b75317ebb9df34644da062dd",
+      "generated": 423,
+      "history": "3c03ae526b1fe90fc9f64c126e393cf312be90f9ef4a67ed1c2a0fd7e1d4986f",
+      "rows": 2286,
+      "scores": "66d0ed755a6ea51e714ee077c5c4ca23d1dbc2ade5b391396feb92c69e7fc0cc",
+      "turns": 2
+    },
+    "ja-1-32": {
+      "decisions": "8f789309d91152b8acc6da2a2706185ba1357dcbb1ed218202de52e56eeac768",
+      "generated": 374,
+      "history": "a31ce82b6435e146c16ecb5bbb561680a689a48dcc8730d3e13a1837f50595f4",
+      "rows": 1707,
+      "scores": "678f15ca67d40d2048cab9001c4a2f39edc507f486a27a0f4415812a0ecbd3e7",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "9bb8c12ac49d79a900c35fc92cf65631e7a8f0adc1944b2ae1959b93d3c1d485",
+      "generated": 233,
+      "history": "bd813ccde07e3b2f281fef740720b4890fc9c0dea99fcd6f9b598af6096a472e",
+      "rows": 1345,
+      "scores": "029e0d2e19078b2171d6497ce117a127da20d75926ed8bde0f8ab9ade988b67c",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "1f8951f557b9718b6995fd649beac43ceaa19606e118abce8235da0f66df8bf9",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "d5a22bd39caa03bbeb22c0b01a678e002f6c4ccdecb147e179583892b850b407",
+      "turns": 1
+    }
+  },
+  "standard/standard/japanese/none": {
+    "english": {
+      "decisions": "7464a287e21dd11b29044109a81bbb6c96e8ad01ba27e74bd676c84126486681",
+      "generated": 410,
+      "history": "c438d04fa65523bc89e09afc7882ca1a69628f69ef66f907467445fa41043bfa",
+      "rows": 2616,
+      "scores": "2a02a5a27fa729169dc019c95d5eaa4a5bc63ff8caa2062385ca126c1fcc2097",
+      "turns": 2
+    },
+    "ja-0-32": {
+      "decisions": "fafd1425ebacd464930e7bcd3b48ad4aa86879f31863ef57da340bc03a36918c",
+      "generated": 450,
+      "history": "057dbfd529b525b9fe7cb4bfa271e329abdfdf84a6ee92b7433d2558f42120d1",
+      "rows": 2157,
+      "scores": "615e0985f89d98c5dd700fc89672f1d11c19178820f17d0c962afdef92b50115",
+      "turns": 5
+    },
+    "ja-1-32": {
+      "decisions": "8ece47e7aada9b595b63ac1a89baa1b1ccea75b8059ebfb6842b8126c696ca9c",
+      "generated": 404,
+      "history": "d2218c4f1e9404faa888afeebd0b0324438931d1cec68ade5cc1bee9f215e300",
+      "rows": 1907,
+      "scores": "cf5c7a91b6afc87055df3ccda7049ebb72462688bde131f85360373786840d76",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "23f4be6404d6c098b5211a3a0caaed6b38f38e47ae078f0401b76192060ee2ab",
+      "generated": 238,
+      "history": "df420b89975c13d66d759e201c0c9f50b9f10c5eb87c36c10e687a0b78eaa0a4",
+      "rows": 1379,
+      "scores": "adfced2b5935611e7c3a72439dd0a1b3e97b56f17721956235286b311cd37b7d",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "e863962a214cf0ac84bbdca47930b3d581a3179b8da19185ce87970d0f5c38c9",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "d3b077de5dacf1e42e38d652685d66a7b74511f8a02fc39f55fdcf4e82bef4a9",
+      "turns": 1
+    }
+  },
+  "standard/turbo/japanese/mixed": {
+    "english": {
+      "decisions": "a4c5b6e711ab7ca31ace44174181648a1b670f82d55b2e1ace15a229a0d37490",
+      "generated": 431,
+      "history": "ac78bb19d8689c9b378dbb0598a7a36875de39c891ed9fe9b2c6f92d37309820",
+      "rows": 2638,
+      "scores": "ce172baad2d0b05e5f21f385cc56cf009500b5996b51d9ed3f3c3ed1016dca95",
+      "turns": 2
+    },
+    "ja-0-32": {
+      "decisions": "71b7060c5d41abd1675be4bafa5b221bdc44bb66c381a70b8aceba6492312aa1",
+      "generated": 484,
+      "history": "21019f45da577eec94cb2bb7cedd631aea23f3577b8e3532fab20319e4b87593",
+      "rows": 2409,
+      "scores": "48bfd47d0cf5bd101a05a0f83a9e5d53d60d9d06f3dbbecf901a9b3260834765",
+      "turns": 5
+    },
+    "ja-1-32": {
+      "decisions": "cf3b81d5d47aa5139841211881213bf9dc2e2cddc5540c82c8509ca35c2678fb",
+      "generated": 401,
+      "history": "39ccda5285ff5e27160f0fab22ee161b3132f509103cbda5098626181735b3f4",
+      "rows": 1961,
+      "scores": "ca8948b1e751c3eb2f5f4a20d344d947728c88902949b1edaff1969323500b28",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "44ec5e9de99b9920f67043567500e56de4a2b6e7d201a10993c129385f9258d6",
+      "generated": 233,
+      "history": "babdfe95636763c5e41dec730958addc8f57fc93c2a08b69e2aa1d1566d8be0a",
+      "rows": 1419,
+      "scores": "0889883b88d02935f17757fb8c5b1cdbde44bd7a187a7c76696f5054afcbf8b3",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "db3aeb01ed3a947d0754ce75288f43882cbd7159a0592cbd21c1bea1cd96f4ba",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "02e22bc17dcddb77712cc1000fde23c63bfeb96530140cd147de8b56d1113cdd",
+      "turns": 1
+    }
+  },
+  "standard/turbo/japanese/standard": {
+    "english": {
+      "decisions": "fe2f45328034e936458e105c99e7c618ff7c5d88ab24c63c38ac34b9e3ae6488",
+      "generated": 425,
+      "history": "586eb8bf42b0193e685dca2efe770ce9287ff1f750c617bc17a9761a8d31a483",
+      "rows": 2800,
+      "scores": "9e0419da94934f6c9c7e86290bc69691565644adaa0ae6bba0dfd87fc42b6562",
+      "turns": 2
+    },
+    "ja-0-32": {
+      "decisions": "084fd42b238004e4bb5f12142a46a9c2d6711fb754a6b04fafc69785ae6eece4",
+      "generated": 409,
+      "history": "7344188e0905d0fab75b3656bb0c2346c3949ce06b64f33d80dea4eb7640c085",
+      "rows": 2069,
+      "scores": "f3670c8fdec1a509d070959484a7cef0d53d186b9c874c8494a30d0118346113",
+      "turns": 5
+    },
+    "ja-1-32": {
+      "decisions": "325c12654c10b9ed16f219670d7c88bce3fc698089f8cb29a9ef4e4e74858615",
+      "generated": 381,
+      "history": "9550a36a29625b3d2e454ccea2e949c4e045b87fa5f00b21932e0ae1243edb52",
+      "rows": 1845,
+      "scores": "ae0d06fdf5b55519d36331cb0f7ecdcb09aa0e069f26b7b181c0c6153708fa27",
+      "turns": 5
+    },
+    "short": {
+      "decisions": "0e53705dfc3ffa6359f7228a985ca9e06ffdcf3812ff624926bf06212d39e1f2",
+      "generated": 234,
+      "history": "a8540ef246b654dd020572492f8a316107250a21f31b6dc01be10608491e8406",
+      "rows": 1323,
+      "scores": "2537be5d6d589c2155a743227cc240e0e19ef4ec55832865e03cdc3592e982cb",
+      "turns": 3
+    },
+    "warm": {
+      "decisions": "fe393e156db02930537a51ee44917ee5539762e9b82183dd791bf4a582174c78",
+      "generated": 2,
+      "history": "83efbff4222a9753097e13793fd71b35c5f5574ebdaa43f6df2da8ae361c2eb1",
+      "rows": 9,
+      "scores": "713e67dfa8e3f16d167a6ae7b1712109be909de9aa291633d2ebe53f2b7678af",
+      "turns": 1
+    }
+  }
+}

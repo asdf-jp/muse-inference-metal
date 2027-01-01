@@ -1,0 +1,82 @@
+// Prompt-only activation staging. Each SIMD group processes a full
+// affine group. The two BF16 pieces of the mean protect small offsets.
+kernel void g4_prompt_reorder(device const bfloat2 *x [[buffer(0)]], device char2 *codes [[buffer(1)]],
+                              device float *scales [[buffer(2)]], device bfloat *means [[buffer(3)]],
+                              constant int4 &layout [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+  uint g = i / 32;
+  int count = layout.x;
+  if (g >= uint(count))
+    return;
+  float2 a = g < uint(layout.z) ? float2(x[i]) : float2(0);
+  float high = simd_max(max(abs(a.x), abs(a.y)));
+  bool bad = simd_any(any((as_type<uint2>(a) & 0x7f800000u) == 0x7f800000u));
+  float scale = precise::divide(high, 127.f);
+  float inv = high > 0.f ? precise::divide(127.f, high) : 0.f;
+  float2 z =
+      bad ? float2(0)
+          : clamp(rint(isfinite(inv) ? a * inv : precise::divide(a, float2(high)) * 127.f), -127.f, 127.f);
+
+  uint out = i, gain = g;
+  {
+    int r = int(g) / layout.y;
+    int tile = (r / 16) * layout.y + int(g) % layout.y;
+    int side = (r / 8) % 2;
+    int chunk = int(i / 4) % 4;
+    int lane = (r & 3) * 2 + (r & 4) * 4 + (chunk & 1) + (chunk & 2) * 4;
+    out = ((tile * 2 + (i / 16) % 2) * 32 + lane) * 8 + (i / 2) % 2 * 4 + side * 2 + i % 2;
+    gain = tile * 16 + (r % 8) * 2 + side;
+  }
+  codes[out] = char2(z);
+  float mean = scale * (simd_sum(z.x + z.y) / 64.f);
+
+  if (i % 32 == 0) {
+    bfloat leading = bfloat(mean);
+    scales[gain] = bad ? as_type<float>(0x7fc00000u) : scale;
+    means[g] = leading;
+    means[count + g] = bfloat((mean - float(leading)));
+  }
+}
+
+// Input columns are shared between every activation and weight fragment.
+// Each lane reads one coalesced vector per fragment, in K order. Keeping
+// the expanded codes nonnegative permits a single affine correction.
+template <bool nibble, bool inverse>
+kernel void arrange_prompt(device const uint *src [[buffer(0)]], device uint *dst [[buffer(1)]],
+                           constant int &groups [[buffer(2)]], uint block [[threadgroup_position_in_grid]],
+                           uint simd [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+  int outer = int(block) / 2, g = outer % groups;
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+  int part = (lane & 1) + ((lane >> 2) & 2);
+  int pos = ((outer / groups) * 64 + int(simd) * 16 + row) * groups * 8 + g * 8 + int(block % 2) * 4 + part;
+  int slot = (int(block) * 4 + int(simd)) * 32 + lane;
+  EXPAND
+  for (int side = 0; side < 2; ++side) {
+    const int at = pos + side * 8 * groups * 8;
+    if constexpr (nibble) {
+      uint word = inverse ? src[slot * 2 + side] : src[at];
+      uint value = 0;
+      EXPAND
+      for (int j = 0; j < 8; ++j) {
+        int a = 4 * j, b = 8 * (j % 4) + 4 * (j / 4);
+        value |= ((word >> (inverse ? b : a)) & 15u) << (inverse ? a : b);
+      }
+      dst[inverse ? at : slot * 2 + side] = value;
+    } else {
+      EXPAND
+      for (int j = 0; j < 2; ++j) {
+        int s = at * 2 + j, t = slot * 4 + j * 2 + side;
+        dst[inverse ? s : t] = src[inverse ? t : s];
+      }
+    }
+  }
+}
+
+template [[host_name("g4_prompt_pack_00")]] kernel void
+arrange_prompt<0, 0>(device const uint *, device uint *, constant int &, uint, uint, uint);
+template [[host_name("g4_prompt_pack_01")]] kernel void
+arrange_prompt<0, 1>(device const uint *, device uint *, constant int &, uint, uint, uint);
+template [[host_name("g4_prompt_pack_10")]] kernel void
+arrange_prompt<1, 0>(device const uint *, device uint *, constant int &, uint, uint, uint);
+template [[host_name("g4_prompt_pack_11")]] kernel void
+arrange_prompt<1, 1>(device const uint *, device uint *, constant int &, uint, uint, uint);

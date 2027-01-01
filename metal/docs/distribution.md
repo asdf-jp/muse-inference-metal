@@ -83,3 +83,35 @@ diff -ru notices/inputs .local/audit
 ```
 
 Omit `--work .local` to skip compiler records. Toolchain changes can affect the build and link inventories.
+
+## Gemma models and tools
+
+The source package includes the fork's Gemma code, synthetic text examples, recipes, schedules and verification tools. The [model lock](../optimizations/gemma4/models.lock.json) lists SHA-256 digests, revisions and sizes of external inputs. Users obtain the following assets separately and should check the applicable terms for their exact exports.
+
+| Input | Provenance and scope |
+|---|---|
+| IT text model | The pinned [MLX Community 4-bit export](https://huggingface.co/mlx-community/gemma-4-31b-it-4bit/tree/696d436c404745a59f30e4939a658162b0a9e57f) identifies Apache-2.0. See [Google's model card](https://huggingface.co/google/gemma-4-31B-it) and [license page](https://ai.google.dev/gemma/docs/gemma_4_license). The fork uses the text weights, tokenizer and chat template. |
+| Draft source | The pinned [MLX Community BF16 Assistant](https://huggingface.co/mlx-community/gemma-4-31B-it-assistant-bf16/blob/28e92270316e89288579ec59c17939541d9ca433/README.md) carries the `gemma` license tag. The [Google Assistant card](https://huggingface.co/google/gemma-4-31B-it-assistant) identifies Apache-2.0. Review this metadata difference and the [Gemma terms](https://ai.google.dev/gemma/terms) before use or redistribution. This project does not resolve the discrepancy or distribute an Assistant. |
+| Optional mixed checkpoint | The local export identifies `exalandru/Gemma-4-31B-IT-Heretic-ARA-oQ4e`, [Heretic ARA](https://huggingface.co/trohrbaugh/gemma-4-31b-it-heretic-ara) and [oMLX](https://github.com/jundot/omlx) in its card. The card declares Apache-2.0. Availability and rights to this specific derivative have not been independently established. The user must supply an authorized copy. It can have substantially different behavior and safeguards. |
+| Calibration | [Preparation](gemma4-runtime.md#assistant-preparation) derives draft files locally. Corrections are fitted with the chosen teacher on the included synthetic scenes. Neither raw conversations, tensor values, learned correction vectors nor derivative weights are in the archive. Keep the results private pending a separate review of the models and derived artifacts. |
+| MLX-LM | [Pinned source](https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5) for [optional checks](gemma4-checks.md) only. Its [license](https://github.com/ml-explore/mlx-lm/blob/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/LICENSE) stays in the downloaded tree. |
+
+Gemma imports the unmodified [muse-inference rc7 wheel](https://pypi.org/project/muse-inference/0.1.0rc7/) and links the locally installed MLX package. Its separate [lock](../optimizations/gemma4/requirements.lock), [52-wheel inventory](../notices/gemma4/wheels.csv) and [88 candidate notice files](../notices/gemma4/wheel-files.csv) cover the tested macOS arm64 environment. The `tokenizers` and `sentencepiece` wheels lacked a separately matched license file. See the tagged [Tokenizers](https://github.com/huggingface/tokenizers/blob/v0.23.3/LICENSE) and [SentencePiece](https://github.com/google/sentencepiece/blob/v0.2.3/LICENSE) sources. Counts and package metadata do not establish terms for redistribution of an assembled binary.
+
+The optional OpenAI Python SDK test client has its own [lock](../checks/gemma4/client.lock), [16-wheel inventory](../notices/gemma4-client/wheels.csv) and [18 candidate notices](../notices/gemma4-client/wheel-files.csv). Some dependencies overlap the server lock. The two directories represent separate environments.
+
+To audit from `metal/`, use the Gemma environment and fresh destinations. The audit reads ZIP members and compares package identities and digests without importing their Python code.
+
+```sh
+python -m pip download --only-binary=:all: --require-hashes \
+  -r optimizations/gemma4/requirements.lock -d .local/gemma4/wheels
+python -m checks.gemma4.wheels --wheels .local/gemma4/wheels --out .local/gemma4/audit
+diff -ru notices/gemma4 .local/gemma4/audit
+
+# Optional test client
+python -m pip download --only-binary=:all: --require-hashes \
+  -r checks/gemma4/client.lock -d .local/gemma4/client-wheels
+python -m checks.gemma4.wheels --client --wheels .local/gemma4/client-wheels \
+  --out .local/gemma4/client-audit
+diff -ru notices/gemma4-client .local/gemma4/client-audit
+```

@@ -1,0 +1,100 @@
+// D512 long prompts. Alternate the partition axis instead of reducing
+// partial scores. Each SIMD group owns consecutive keys for the QK product
+// and consecutive features for the probability/value product. A two-slot
+// ring lets the next QK write proceed while peers still read this tile.
+// Optional orthogonal mixing of the same features in Q and K. Each row
+// depends only on its own values. No statistics of future keys are used.
+template <int width> inline void spread(thread float4 *x, uint lane) {
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    float4 z = x[j];
+    float4 a = float4(z.x + z.y, z.x - z.y, z.z + z.w, z.z - z.w);
+    x[j] = float4(a.xy + a.zw, a.xy - a.zw);
+  }
+  UNROLL
+  for (int t = 1; t <= 2; t *= 2) {
+    UNROLL
+    for (int i = 0; i < 4; ++i)
+      if (!(i & t)) {
+        float4 a = x[i], b = x[i + t];
+        x[i] = a + b;
+        x[i + t] = a - b;
+      }
+  }
+  UNROLL
+  for (int i = 0; i < 4; ++i) {
+    UNROLL
+    for (int step = 1; step < width / 16; step *= 2) {
+      float4 other = simd_shuffle_xor(x[i], step);
+      x[i] = other + ((lane & step) ? -x[i] : x[i]);
+    }
+    x[i] *= 1.f / sqrt(float(width));
+  }
+}
+
+template <typename T>
+kernel void page_inputs(device const bfloat *query [[buffer(0)]], device const bfloat *key [[buffer(1)]],
+                        device const bfloat *value [[maybe_unused]] [[buffer(2)]],
+                        device const bfloat *prefix [[buffer(3)]],
+                        device const bfloat *pv [[maybe_unused]] [[buffer(4)]], device T *q [[buffer(5)]],
+                        device T *k [[buffer(6)]], device float *qs [[buffer(7)]],
+                        device float *ks [[buffer(8)]], constant PageInfo &info [[buffer(9)]],
+                        uint id [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int row = int(id) / 32, m = (p.rows + 31) & -32, n = (p.length + 127) & -128;
+  bool qside = row < 32 * m;
+  if (!qside)
+    row -= 32 * m;
+  int stride = qside ? m : n;
+  int h = row / stride, pos = row % stride;
+  auto input = qside ? query : pos < info.prefix ? prefix : key;
+  int base = qside               ? h * p.qh + pos * p.qt
+             : pos < info.prefix ? h * info.kh + pos * 512
+                                 : h * p.kh + (pos - info.prefix) * 512;
+  bool valid = pos < (qside ? p.rows : p.length);
+  int offset = int(lane) * 16;
+  auto output = (qside ? q : k) + row * 512 + offset;
+  float4 x[4];
+  float bound = 0;
+  bool bad = false;
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    x[j] =
+        valid ? float4(*reinterpret_cast<device const bfloat4 *>(input + base + offset + 4 * j)) : float4(0);
+    bad |= any((as_type<uint4>(x[j]) & 0x7f800000u) == 0x7f800000u);
+  }
+
+  spread<128>(x, lane);
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    float4 y = abs(x[j]);
+    bound = max(bound, max(max(y.x, y.y), max(y.z, y.w)));
+  }
+  float high = bound;
+  high = simd_max(bound);
+  if constexpr (sizeof(T) == 1) {
+    bad = simd_any(bad);
+
+    UNROLL
+    for (int j = 0; j < 4; ++j) {
+      float4 a = precise::divide(x[j], float4(high > 0.f ? high : 1.f));
+      *reinterpret_cast<device char4 *>(output + 4 * j) =
+          bad ? char4(0) : char4(clamp(rint(a * 127.f), -127.f, 127.f));
+    }
+    if (!(lane % (32 / 1))) {
+      int which = lane / (32 / 1);
+      (qside ? qs : ks)[(h * 1 + which) * stride + pos] = bad ? as_type<float>(0x7fc00000u) : high / 127.f;
+    }
+  } else {
+    UNROLL
+    for (int j = 0; j < 4; ++j)
+      *reinterpret_cast<device bfloat4 *>(output + 4 * j) = bfloat4(x[j]);
+    if (!lane)
+      (qside ? qs : ks)[row] = 1.f;
+  }
+}
+
+template [[host_name("g4_page_prepare_47")]] kernel void
+page_inputs<int8_t>(device const bfloat *, device const bfloat *, device const bfloat *,
+                    device const bfloat *, device const bfloat *, device int8_t *, device int8_t *,
+                    device float *, device float *, constant PageInfo &, uint, uint);

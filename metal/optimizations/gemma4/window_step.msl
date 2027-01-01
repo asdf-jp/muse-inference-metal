@@ -1,0 +1,114 @@
+// Assign all 256 terms of QK to one SIMD group per 32 keys, join
+// 128 keys for softmax, and redistribute V among the same groups.
+// The tree and the expiring left edge can both touch a single tile.
+[[kernel, max_total_threads_per_threadgroup(256)]] void
+g4_attention_tree_256_27(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                         device const bfloat *v [[buffer(2)]], device half4 *partial [[buffer(3)]],
+                         device float2 *stats [[buffer(4)]], constant Attention &p [[buffer(5)]],
+                         uint3 tile [[threadgroup_position_in_grid]],
+                         uint simd [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+
+  constexpr int groups = 8;
+  constexpr int slots = 16 * 2 / groups;
+  constexpr int fragments = 16 / groups;
+  constexpr float empty = -1.e30f;
+  int d = int(simd), row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+  int col = (lane & 1) * 4 + (lane & 8), index = row * 8 + col / 4;
+  int head = int(tile.y), qh = 2 * head + row % 2, offset = int(tile.x) * 128;
+  int start = int(tile.z) * 8 * 2;
+  int base = offset + 32 * (d % 4);
+  int anchor = p.length - p.rows;
+  bool interior = offset >= p.length - 1024 && offset + 128 <= anchor;
+  k += head * p.kh;
+  v += head * p.vh;
+  threadgroup float4 score[2][4][128];
+  threadgroup bfloat4 probability[2][4][128];
+  F dots[2] = {};
+  UNROLL
+  for (int c = 0; c < 256; c += 16) {
+    auto ka = read_pair(k + col + c, base + row, p.kt, p.length);
+    auto kb = read_pair(k + col + c, base + row + 16, p.kt, p.length);
+    int first = start + 8 * (d / 4) + row / 2;
+    auto src = q + qh * p.qh + col + c;
+    auto a = *reinterpret_cast<device const bfloat4 *>(src + min(first, p.rows - 1) * p.qt);
+    auto b = *reinterpret_cast<device const bfloat4 *>(src + min(first + 4, p.rows - 1) * p.qt);
+    B x(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
+    product<true>(x, ka, kb, dots[0], dots[1]);
+  }
+  UNROLL
+  for (int t = 0; t < 4; ++t) {
+    auto z = dots[t / 2];
+    int i = 4 * (t % 2);
+    score[d / 4][d % 4][index + (t % 2) * 64 + (t / 2) * 4] =
+        float4(z[i], z[i + 1], z[i + 2], z[i + 3]);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int j = 0; j < slots; ++j) {
+    int local = d * slots + j;
+    int pos = start + local / 2;
+    int path = p.branch[min(pos, p.rows - 1)];
+    int end = anchor + min(pos, p.rows - 1);
+    int left = anchor + (path >> 16) + 1 - 1024;
+    int idx = (local % 16) * 8 + int(lane) % 8;
+    float4 x = score[local / 16][lane / 8][idx] * 1.44269504089f;
+    if (!interior) {
+      UNROLL
+      for (int t = 0; t < 4; ++t) {
+        int at = offset + 4 * int(lane) + t;
+        bool seen = at >= left && at <= end;
+        if (seen && at >= anchor)
+          seen = (path & (1 << (at - anchor))) != 0;
+        if (!seen)
+          x[t] = empty;
+      }
+    }
+    float best = simd_max(max(max(x.x, x.y), max(x.z, x.w)));
+    float4 z = select(fast::exp2(x - best), float4(0), x == empty);
+    float mass = simd_sum((z.x + z.y) + (z.z + z.w));
+    probability[local / 16][lane / 8][idx] = bfloat4(z);
+    if (!lane && pos < p.rows)
+      stats[(int(tile.x) * p.rows + pos) * 32 + head * 2 + local % 2] = float2(best, mass);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int f = 0; f < fragments; f += 2) {
+    int feature = 16 * (d * fragments + f) + col;
+    F sum[2][2] = {};
+    UNROLL
+    for (int t = 0; t < 4; ++t) {
+      int r = offset + 32 * t + row;
+      B a = read_pair(v + feature, r, p.vt, p.length);
+      B b = read_pair(v + feature + 16, r, p.vt, p.length);
+      B c = read_pair(v + feature, r + 16, p.vt, p.length);
+      B e = read_pair(v + feature + 16, r + 16, p.vt, p.length);
+      UNROLL
+      for (int i = 0; i < 2; ++i) {
+        auto p0 = probability[i][t][index], p1 = probability[i][t][index + 64];
+        auto p2 = probability[i][t][index + 4], p3 = probability[i][t][index + 68];
+        B x(p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w);
+        B y(p2.x, p2.y, p2.z, p2.w, p3.x, p3.y, p3.z, p3.w);
+        product<false>(x, a, b, sum[i][0], sum[i][1]);
+        product<false>(y, c, e, sum[i][0], sum[i][1]);
+      }
+    }
+    UNROLL
+    for (int i = 0; i < 2; ++i) {
+      UNROLL
+      for (int j = 0; j < 2; ++j) {
+        int pos = start + i * 8 + row / 2 + 4 * j;
+        if (pos < p.rows) {
+          int dest = ((int(tile.x) * p.rows + pos) * 32 + qh) * 64 + feature / 4;
+          UNROLL
+          for (int w = 0; w < 2; ++w) {
+            F z = sum[i][w];
+            int n = j * 4;
+            using T = half4;
+            partial[dest + 4 * w] = T(z[n], z[n + 1], z[n + 2], z[n + 3]);
+          }
+        }
+      }
+    }
+  }
+}

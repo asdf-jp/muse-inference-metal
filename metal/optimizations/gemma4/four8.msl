@@ -1,0 +1,239 @@
+// Share complete QK and PV panels across four adjacent verifier rows.
+// QK has an exact integer reduction before the nonlinearity.
+// Signed 8 x 8 dots over at most 256 terms have magnitude at most
+// 2^22, including the -128 endpoint. Four signed 24-bit integers fit
+// in three words exactly. Only the local exchange uses this packing.
+inline packed_uint3 pack_dot24(int4 z) {
+  uint4 raw = as_type<uint4>(z);
+  uint3 top = (uint3(raw.w) << uint3(24, 16, 8)) & 0xff000000u;
+  return packed_uint3((raw.xyz & 0xffffffu) | top);
+}
+
+inline int4 unpack_dot24(packed_uint3 x) {
+  uint3 words = uint3(x);
+  uint joined = ((words.x >> 16) & 0xff00u) | ((words.y >> 8) & 0xff0000u) | (words.z & 0xff000000u);
+  return as_type<int4>(uint4(words << 8, joined)) >> 8;
+}
+
+template <int tiles, bool packed = false>
+inline void paired_score8(thread const uint4 *x, thread const uint4 *key,
+                          threadgroup conditional_t<packed, packed_uint3, int4> *out, int index) {
+  constexpr auto sh =
+      matmul2d_descriptor(16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<sh, execution_simdgroup> op;
+  auto l = op.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  auto r = op.template get_right_input_cooperative_tensor<int8_t, int8_t, int>();
+  using Left = remove_addrspace_t<decltype(l)>;
+  using Right = remove_addrspace_t<decltype(r)>;
+  auto dst = op.template get_destination_cooperative_tensor<Left, Right, int>();
+  UNROLL
+  for (int j = 0; j < 16; ++j)
+    dst[j] = 0;
+  UNROLL
+  for (int f = 0; f < tiles; ++f) {
+    UNROLL
+    for (int w = 0; w < 4; ++w) {
+      char4 a = as_type<char4>(x[f][w]);
+      char4 b = as_type<char4>(key[f * 2][w]);
+      char4 c = as_type<char4>(key[f * 2 + 1][w]);
+      UNROLL
+      for (int j = 0; j < 4; ++j) {
+        l[w * 4 + j] = a[j];
+        r[(w / 2) * 16 + (w % 2) * 4 + j] = b[j];
+        r[(w / 2) * 16 + (w % 2) * 4 + j + 8] = c[j];
+      }
+    }
+    op.run(l, r, dst);
+  }
+  UNROLL
+  for (int i = 0; i < 4; ++i) {
+    int j = i * 4, at = index + (i & 1) * 64 + (i / 2) * 4;
+    int4 z(dst[j], dst[j + 1], dst[j + 2], dst[j + 3]);
+    if constexpr (packed) {
+      static_assert(tiles <= 8);
+      out[at] = pack_dot24(z);
+    } else
+      out[at] = z;
+  }
+}
+
+// With split, each half owns just two queries of QK but covers
+// 128 features. This halves the partial exchange, leaves two barriers
+// and still shares the entire value tile across four queries.
+template <bool early, bool recycle, bool pair>
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void four_stream(device const bfloat *q [[maybe_unused]] [[buffer(0)]],
+                 device const bfloat *tail_k [[maybe_unused]] [[buffer(1)]],
+                 device const bfloat *tail_v [[maybe_unused]] [[buffer(2)]],
+                 device const uint4 *k [[buffer(3)]], device const uint4 *v [[buffer(4)]],
+                 device const float *ks [[buffer(5)]], device const float *vs [[buffer(6)]],
+                 device const uint2 *bq [[buffer(7)]], device const float *qs [[buffer(8)]],
+                 device half *partial [[buffer(9)]], device float2 *stats [[buffer(10)]],
+                 constant PageInfo &info [[buffer(11)]], uint3 tile [[threadgroup_position_in_grid]],
+                 uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int d = simd, group = tile.y, head = group * 8;
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+
+  constexpr int pairs = (pair ? 1 : 2);
+  constexpr int fragments = 8 / pairs;
+
+  int pos = tile.z * 2 * pairs, start = group * info.prefix;
+  int from = int(tile.x) * p.step;
+
+  int end = from + p.step;
+  int point = d * 32 + int(lane), who = point / 8, index = row * 8 + col / 4;
+  float qgain = qs[(head + (who & 7)) * p.rows + min(pos + who / 8, p.rows - 1)] * 1.44269504089f;
+  constexpr int times = 4;
+  constexpr int groups = 4;
+  int team = d % groups;
+  uint4 query[times];
+  int sector = recycle ? team * pairs + d / 4 : d;
+  F acc[pairs][fragments] = {};
+  auto common = v + start * 32 + team * times * 64 + lane;
+  k += start * 8 + (d / (groups / 2) % 2) * 128 + int(lane);
+  v += start * 32 + sector * fragments * 32 + lane;
+  {
+    int t = (d / 4);
+    int a = (head + row) * p.rows + min(pos + 2 * t, p.rows - 1);
+    int b = (head + row) * p.rows + min(pos + 2 * t + 1, p.rows - 1);
+    UNROLL
+    for (int f = 0; f < times; ++f) {
+      int off = team * times * 4 + 4 * f + col / 4;
+      auto lo = bq[a * 64 + off], hi = bq[b * 64 + off];
+      query[f] = uint4(lo.x, hi.x, lo.y, hi.y);
+    }
+  }
+  using Item = int4;
+  threadgroup Item scratch[groups][128 * pairs];
+
+  threadgroup uint aux[(160 * pairs)];
+  auto post = aux;
+  auto factors = reinterpret_cast<threadgroup float *>(post + 128 * pairs);
+  auto gains = factors + 16 * pairs;
+  float mass = 0.f, peak = -1.e30f;
+  uint4 words[times * 2];
+
+  for (int base = from; base < end; base += 32) {
+    {
+      UNROLL
+      for (int t = 0; t < times * 2; ++t) {
+        {
+          bool rotated = (team % (groups / 2) == 0 && t < 4);
+          words[t] = rotated ? k[base * 8 + 32 * t] : common[base * 32 + 32 * t];
+        }
+      }
+    }
+    paired_score8<4>(query, words, scratch[team] + 128 * (d / 4), index);
+    uint4 hold[2];
+    if constexpr (early) {
+      hold[0] = v[base * 32];
+      hold[1] = v[base * 32 + 32];
+    }
+    int n = start + base + 4 * (lane & 7);
+    float4 key_gain = *reinterpret_cast<device const float4 *>(ks + n);
+    float4 value_gain = *reinterpret_cast<device const float4 *>(vs + n);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float4 z;
+    {
+      int4 sum(0);
+      UNROLL
+      for (int r = 0; r < groups; ++r)
+        sum += scratch[r][point];
+      z = float4(sum) * qgain * key_gain;
+    }
+    float alpha, factor;
+    {
+      constexpr float margin = 0.f;
+      factor = 1.f;
+      {
+        float h = max(max(z.x, z.y), max(z.z, z.w));
+        float best = max(peak, margin > 0.f ? h + margin : h);
+        UNROLL
+        for (int i = 1; i < 8; i *= 2)
+          best = max(best, simd_shuffle_xor(best, i));
+        factor = fast::exp2(peak - best);
+        peak = best;
+      }
+      float4 e = fast::exp2(z - peak);
+      mass = fma(mass, factor, (e.x + e.y) + (e.z + e.w));
+      e *= value_gain;
+      float top = max(max(e.x, e.y), max(e.z, e.w));
+      UNROLL
+      for (int i = 1; i < 8; i *= 2)
+        top = max(top, simd_shuffle_xor(top, i));
+      alpha = top > 1.e-30f ? top * (1.f / 127.f) : 1.f;
+      post[point] = as_type<uint>(char4(clamp(rint(e / alpha), 0.f, 127.f)));
+    }
+    if (!(lane & 7)) {
+      gains[who] = alpha;
+      factors[who] = factor;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint4 digits[pairs];
+    float2 adj[pairs], scales[pairs];
+    UNROLL
+    for (int i = 0; i < pairs; ++i) {
+      int j = 128 * i + index, a = i * 16 + row;
+      digits[i] = uint4(post[j], post[j + 64], post[j + 4], post[j + 68]);
+      adj[i] = float2(factors[a], factors[a + 8]);
+      scales[i] = float2(gains[a], gains[a + 8]);
+    }
+
+    UNROLL
+    for (int f = 0; f < fragments; f += 2) {
+      int slot = fragments * (d / 4) + f;
+      bool reuse = recycle && (!(team % 2 == 0 && slot < 4));
+      uint4 a, b;
+      if (reuse) {
+        a = words[slot];
+        b = words[slot + 1];
+      } else {
+        a = early && !f ? hold[0] : v[base * 32 + f * 32];
+        b = early && !f ? hold[1] : v[base * 32 + f * 32 + 32];
+      }
+      UNROLL
+      for (int i = 0; i < pairs; ++i) {
+        {
+          UNROLL
+          for (int j = 0; j < 8; ++j) {
+            acc[i][f][j] *= adj[i][j / 4];
+            acc[i][f + 1][j] *= adj[i][j / 4];
+          }
+        }
+        weighted_sum8<true>(digits[i], a, b, scales[i], acc[i][f], acc[i][f + 1]);
+      }
+    }
+  }
+
+  UNROLL
+  for (int i = 1; i < 8; i *= 2)
+    mass += simd_shuffle_xor(mass, i);
+  if (!(lane & 7) && pos + who / 8 < p.rows)
+    stats[(int(tile.x) * p.rows + pos + who / 8) * 32 + head + (who & 7)] = float2(peak, mass);
+  UNROLL
+  for (int t = 0; t < 2 * pairs; ++t) {
+    if (pos + t >= p.rows)
+      continue;
+    int dst =
+        ((int(tile.x) * p.rows + pos + t) * 32 + head + row) * 512 + sector * fragments * 16 + (col * 2);
+    int j = 4 * (t & 1);
+    UNROLL
+    for (int f = 0; f < fragments; ++f) {
+      F x = acc[t / 2][f];
+      *reinterpret_cast<device half4 *>(partial + dst + (((f / 2) * 32 + (f & 1) * 4))) =
+          half4(x[j], x[j + 1], x[j + 2], x[j + 3]);
+    }
+  }
+}
+
+template [[host_name("g4_page_stream_26")]] kernel void
+four_stream<true, false, false>(device const bfloat *, device const bfloat *, device const bfloat *,
+                                device const uint4 *, device const uint4 *, device const float *,
+                                device const float *, device const uint2 *, device const float *,
+                                device half *, device float2 *, constant PageInfo &, uint3, uint, uint);
+template [[host_name("g4_page_stream_36")]] kernel void
+four_stream<false, true, true>(device const bfloat *, device const bfloat *, device const bfloat *,
+                               device const uint4 *, device const uint4 *, device const float *,
+                               device const float *, device const uint2 *, device const float *,
+                               device half *, device float2 *, constant PageInfo &, uint3, uint, uint);

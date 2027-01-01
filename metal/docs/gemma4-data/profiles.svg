@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="436" viewBox="0 0 1000 436" role="img" aria-labelledby="title desc">
+<title id="title">Japanese dialogue at 32K</title><desc id="desc">Gemma 4 31B IT (oQ4e). Standard generated 89.95 tok/s overall and 85.36 tok/s on the 36 free-form replies. The first two replies took 13.71 s on average. Median time to first text on follow-ups was 95.8 ms. Turbo generated 96.06 tok/s overall and 91.79 tok/s on the 36 free-form replies. The first two replies took 13.41 s on average. Median time to first text on follow-ups was 87.2 ms.</desc>
+<rect width="1000" height="436" rx="18" fill="#0c1a2c"/>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#f5f9ff">
+<text x="36" y="48" font-size="33" font-weight="700" fill="#ffffff" text-anchor="start">Japanese dialogue at 32K</text>
+<text x="36" y="82" font-size="20" font-weight="400" fill="#b6c8dc" text-anchor="start">Gemma 4 31B IT (oQ4e)   ·   M5 Ultra (80 GPU cores)   ·   6 roles × 2 seeds × 5 turns</text>
+<text x="36" y="121" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Decode</text>
+<path d="M36 137H964" stroke="#324961"/>
+<text x="36" y="174" font-size="23" font-weight="600" fill="#73b8ff" text-anchor="start">Standard</text>
+<text x="36" y="210" font-size="23" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<text x="36" y="244" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Time</text>
+<path d="M36 260H964" stroke="#324961"/>
+<text x="36" y="297" font-size="23" font-weight="600" fill="#73b8ff" text-anchor="start">Standard</text>
+<text x="36" y="333" font-size="23" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<text x="215" y="121" font-size="23" font-weight="700" fill="#ffffff" text-anchor="start">All 60 replies</text>
+<text x="564" y="121" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<rect x="215" y="157" width="244.40" height="18" rx="4" fill="#73b8ff"/>
+<text x="564" y="174" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">89.95</text>
+<rect x="215" y="193" width="261.00" height="18" rx="4" fill="#50e3bb"/>
+<text x="564" y="210" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">96.06</text>
+<text x="612" y="121" font-size="23" font-weight="700" fill="#ffffff" text-anchor="start">36 free-form replies</text>
+<text x="961" y="121" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<rect x="612" y="157" width="231.93" height="18" rx="4" fill="#73b8ff"/>
+<text x="961" y="174" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">85.36</text>
+<rect x="612" y="193" width="249.38" height="18" rx="4" fill="#50e3bb"/>
+<text x="961" y="210" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">91.79</text>
+<text x="215" y="244" font-size="23" font-weight="700" fill="#ffffff" text-anchor="start">First two replies</text>
+<text x="564" y="244" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">s  ↓</text>
+<rect x="215" y="280" width="261.00" height="18" rx="4" fill="#73b8ff"/>
+<text x="564" y="297" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">13.71</text>
+<rect x="215" y="316" width="255.32" height="18" rx="4" fill="#50e3bb"/>
+<text x="564" y="333" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">13.41</text>
+<text x="612" y="244" font-size="23" font-weight="700" fill="#ffffff" text-anchor="start">First text on later turns</text>
+<text x="961" y="244" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">ms  ↓</text>
+<rect x="612" y="280" width="261.00" height="18" rx="4" fill="#73b8ff"/>
+<text x="961" y="297" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">95.8</text>
+<rect x="612" y="316" width="237.50" height="18" rx="4" fill="#50e3bb"/>
+<text x="961" y="333" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">87.2</text>
+<path d="M36 358H964" stroke="#324961"/>
+<text x="36" y="389" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">First two replies include prefill (mean of 12 chats). Later turns show median time to first text.</text>
+<text x="36" y="416" font-size="18" font-weight="400" fill="#b6c8dc" text-anchor="start">Decode excludes the first token of each reply. Times exclude model load and warm-up.</text>
+</g>
+</svg>

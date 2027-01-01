@@ -1,0 +1,78 @@
+// In the ordered activation layout two rows separated by 8 occupy
+// alternate four-byte fields of each 16-byte word. Quantize them in
+// independent reductions, then issue a single vector store. Four 8-lane
+// subgroups process eight rows in each SIMD group. No shared memory.
+template <bool allow_tail>
+kernel void pair_stage(device const bfloat4 *input [[buffer(0)]], device uint4 *codes [[buffer(1)]],
+                       device float2 *scales [[buffer(2)]], device bfloat *means [[buffer(3)]],
+                       constant int4 &shape [[buffer(4)]], uint tid [[thread_position_in_grid]]) {
+  int rows = shape.x, groups = shape.y, count = rows * groups;
+  int index = int(tid / 64);
+  if (index >= count / 16)
+    return;
+  int group = (index % groups);
+  int y = (index / groups);
+  int row = (int(tid) / 8) % 8;
+  int slab = int(tid) % 8;
+  int start = (16 * y + row) * groups + group;
+  int tile = y * groups + group;
+  float4 a[2], b[2];
+  float2 high;
+  EXPAND
+  for (int j = 0; j < 2; ++j) {
+    int src = (start + 8 * j * groups) * 16 + 2 * slab;
+    bool live = !allow_tail || 16 * y + row + 8 * j < shape.z;
+    a[j] = live ? float4(input[src]) : float4(0.f);
+    b[j] = live ? float4(input[src + 1]) : float4(0.f);
+    float4 val = max(abs(a[j]), abs(b[j]));
+    high[j] =
+        all(isfinite(a[j])) && all(isfinite(b[j])) ? max(max(val.x, val.y), max(val.z, val.w)) : INFINITY;
+  }
+  EXPAND
+  for (int mask = 1; mask < 8; mask *= 2)
+    high = max(high, simd_shuffle_xor(high, mask));
+  float2 scale = precise::divide(high, float2(127.f));
+  float2 sum;
+  uint4 word;
+  EXPAND
+  for (int j = 0; j < 2; ++j) {
+    float u = high[j];
+    float inv = u > 0.f ? precise::divide(127.f, u) : 0.f;
+    float4 first = !isfinite(u)
+                       ? float4(0.f)
+                       : clamp(rint(isfinite(inv) ? a[j] * inv : precise::divide(a[j], float4(u)) * 127.f),
+                               -127.f, 127.f);
+    float4 second = !isfinite(u)
+                        ? float4(0.f)
+                        : clamp(rint(isfinite(inv) ? b[j] * inv : precise::divide(b[j], float4(u)) * 127.f),
+                                -127.f, 127.f);
+    word[j] = as_type<uint>(char4(first));
+    word[j + 2] = as_type<uint>(char4(second));
+    float4 part = first + second;
+    sum[j] = (part.x + part.y) + (part.z + part.w);
+  }
+  int lane = (row & 3) * 2 + (row & 4) * 4 + (slab & 1) + (slab & 2) * 4;
+  codes[(tile * 2 + slab / 4) * 32 + lane] = word;
+  EXPAND
+  for (int mask = 1; mask < 8; mask *= 2)
+    sum += simd_shuffle_xor(sum, mask);
+  if (slab == 0) {
+    float2 mean = scale * (sum / 64.f);
+    bfloat2 top = bfloat2(mean);
+    bfloat2 tail = bfloat2(mean - float2(top));
+    scales[tile * 8 + row] = select(float2(as_type<float>(0x7fc00000u)), scale, isfinite(high));
+    means[start] = top.x;
+    means[start + 8 * groups] = top.y;
+    means[count + start] = tail.x;
+    means[count + start + 8 * groups] = tail.y;
+  }
+}
+
+template [[host_name("g4_pair_stage_rows")]] kernel void pair_stage<false>(device const bfloat4 *,
+                                                                           device uint4 *, device float2 *,
+                                                                           device bfloat *, constant int4 &,
+                                                                           uint);
+template [[host_name("g4_pair_stage_tail")]] kernel void pair_stage<true>(device const bfloat4 *,
+                                                                          device uint4 *, device float2 *,
+                                                                          device bfloat *, constant int4 &,
+                                                                          uint);

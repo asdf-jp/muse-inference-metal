@@ -1,0 +1,84 @@
+// Reorder two INT8 operands (N=32,K=32 each) without widening any
+// stored weight. For 5 bits there are 8 full and 2 auxiliary words per
+// lane, for 6 bits there are 8 full and 4 auxiliary words. A tile is
+// one affine group. The two MMAs then consume the very same cache lines.
+template <int bits> struct MixedTile {
+  static_assert(bits == 5 || bits == 6);
+  enum : int { extra = 2 * (bits - 4) };
+  using Tail = conditional_t<bits == 5, uint2, uint4>;
+  uint4 front[2];
+  Tail high;
+
+  void start(device const uint *data, int at, int lane) thread {
+    auto v = reinterpret_cast<device const uint4 *>(data + at * (64 * bits));
+    front[0] = v[lane];
+    front[1] = v[lane + 32];
+  }
+  void finish(device const uint *data, int at, int lane) thread {
+    high = reinterpret_cast<device const Tail *>(data + at * (64 * bits) + 256)[lane];
+  }
+  void fetch(device const uint *data, int at, int lane) thread {
+    start(data, at, lane);
+    finish(data, at, lane);
+  }
+  uint4 get(int side, int second) const thread {
+    if (!second)
+      return front[side] & (0x01010101u * ((1u << bits) - 1));
+    uint4 z = (front[side] >> bits) & (0x01010101u * ((1u << (8 - bits)) - 1));
+    EXPAND
+    for (int i = 0; i < 4; ++i) {
+      int shift = extra * i;
+      uint h = high[(bits - 4) * side + shift / 8] >> (shift % 8);
+      z[i] |= (h & (0x01010101u * ((1u << extra) - 1))) << (8 - bits);
+    }
+    return z;
+  }
+};
+
+template <int bits, bool inverse>
+kernel void mixed_tiles(device const uint *input [[buffer(0)]], device uint *output [[buffer(1)]],
+                        uint tile [[threadgroup_position_in_grid]],
+                        uint thread_id [[thread_position_in_threadgroup]]) {
+  int lane = int(thread_id % 32), col = int(thread_id / 32);
+  int at = int(tile) * 2 + col, start = int(tile) * 256 + col * 64 + lane;
+  using T = MixedTile<bits>;
+  T data;
+  if constexpr (inverse) {
+    data.fetch(input, at, lane);
+    auto p = reinterpret_cast<device uint4 *>(output);
+    EXPAND
+    for (int j = 0; j < 2; ++j) {
+      p[start + j * 32] = data.get(j, 0);
+      p[start + j * 32 + 128] = data.get(j, 1);
+    }
+  } else {
+    auto p = reinterpret_cast<device const uint4 *>(input);
+    device uint *base = output + at * (64 * bits);
+    auto v = reinterpret_cast<device uint4 *>(base);
+    constexpr uint mask = 0x01010101u * ((1u << bits) - 1);
+    data.high = 0u;
+    EXPAND
+    for (int j = 0; j < 2; ++j) {
+      int off = start + j * 32;
+      uint4 first = p[off], second = p[off + 128];
+      v[j * 32 + lane] = (first & mask) | ((second << bits) & ~mask);
+      EXPAND
+      for (int i = 0; i < 4; ++i) {
+        int shift = T::extra * i;
+        uint h = (second[i] >> (8 - bits)) & (0x01010101u * ((1u << T::extra) - 1));
+        data.high[(bits - 4) * j + shift / 8] |= h << (shift % 8);
+      }
+    }
+    using Tail = typename T::Tail;
+    reinterpret_cast<device Tail *>(base + 256)[lane] = data.high;
+  }
+}
+
+template [[host_name("g4_mixed_tile_50")]] kernel void mixed_tiles<5, 0>(device const uint *, device uint *,
+                                                                         uint, uint);
+template [[host_name("g4_mixed_tile_51")]] kernel void mixed_tiles<5, 1>(device const uint *, device uint *,
+                                                                         uint, uint);
+template [[host_name("g4_mixed_tile_60")]] kernel void mixed_tiles<6, 0>(device const uint *, device uint *,
+                                                                         uint, uint);
+template [[host_name("g4_mixed_tile_61")]] kernel void mixed_tiles<6, 1>(device const uint *, device uint *,
+                                                                         uint, uint);

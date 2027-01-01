@@ -1,0 +1,43 @@
+// Preload strided partials without changing the chronological order
+// of the products. The ragged group is safe for lengths down to one.
+template <int ahead, typename T>
+kernel void join_window(device const T *partial [[buffer(0)]], device const float2 *stats [[buffer(1)]],
+                        device bfloat4 *out [[buffer(2)]], constant Attention &p [[buffer(3)]],
+                        uint row [[threadgroup_position_in_grid]],
+                        uint channel [[thread_position_in_threadgroup]]) {
+  float peak = -1.e30f, mass = 0;
+  float4 acc(0.f);
+  int stride = p.rows * 32;
+  for (int b = 0; b < p.parts; b += ahead) {
+    float2 values[ahead];
+    T payload[ahead];
+    UNROLL
+    for (int i = 0; i < ahead; ++i) {
+      int off = min(b + i, p.parts - 1) * stride + row;
+      values[i] = stats[off];
+      payload[i] = partial[128 * off + channel];
+    }
+    UNROLL
+    for (int i = 0; i < ahead; ++i) {
+      if (b + i >= p.parts)
+        break;
+      float top = max(peak, values[i].x);
+      float before = fast::exp2(peak - top), plus = fast::exp2(values[i].x - top);
+      mass = before * mass + plus * values[i].y;
+      acc = before * acc + plus * float4(payload[i]);
+      peak = top;
+    }
+  }
+  out[128 * row + channel] = bfloat4(acc / mass);
+}
+
+template [[host_name("g4_join_full_8")]] kernel void join_window<8, float4>(device const float4 *,
+                                                                            device const float2 *,
+                                                                            device bfloat4 *,
+                                                                            constant Attention &, uint, uint);
+template [[host_name("g4_join_window_4")]] kernel void
+join_window<4, half4>(device const half4 *, device const float2 *, device bfloat4 *, constant Attention &,
+                      uint, uint);
+template [[host_name("g4_join_window_8")]] kernel void
+join_window<8, half4>(device const half4 *, device const float2 *, device bfloat4 *, constant Attention &,
+                      uint, uint);

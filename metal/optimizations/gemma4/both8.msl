@@ -1,0 +1,72 @@
+// Global K and V project the same vector. In Gemma 4 31B the rotary
+// pairs cover [0,64) and [256,320). Other components differ by the
+// learned scalar and BF16 rounding. Require a checked scalar at entry.
+inline int pair_index(int row, int feature) {
+  return stream_index(row, feature % 64 + (feature / 256) * 64) - (row & ~31) * 96;
+}
+
+kernel void g4_both_store(device const bfloat4 *key [[buffer(0)]], device const bfloat4 *value [[buffer(1)]],
+                          device const bfloat *weight [[buffer(2)]], device uint *pk [[buffer(3)]],
+                          device uint *pv [[buffer(4)]], device float *ks [[buffer(5)]],
+                          device float *vs [[buffer(6)]], constant int *sizes [[buffer(7)]],
+                          uint id [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  int i = int(id) >> 5, h = i / sizes[0], pos = i % sizes[0], f = int(lane) * 16;
+  int ak = h * sizes[1] + pos * 128 + f / 4, av = h * sizes[2] + pos * 128 + f / 4;
+  bool rotate = f % 256 < 64, bad = false;
+  float w = float(weight[0]);
+  float4 k[4], v[4];
+  float high = 0.f;
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    float4 raw = float4(key[ak + j]);
+    v[j] = float4(value[av + j]);
+    bad |= any((as_type<uint4>(raw) & 0x7f800000u) == 0x7f800000u);
+    bad |= any((as_type<uint4>(v[j]) & 0x7f800000u) == 0x7f800000u);
+    k[j] = rotate ? precise::divide(raw, float4(w)) : v[j];
+  }
+
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    high = max(high, max(abs_maximum(v[j]), abs_maximum(k[j])));
+  }
+  high = simd_max(high);
+  bad = simd_any(bad);
+  float scale = high > 0.f && !bad ? precise::divide(high, 127.f) : 1.f;
+  if (!lane) {
+    ks[i] = bad ? as_type<float>(0x7fc00000u) : scale * w;
+    vs[i] = bad ? as_type<float>(0x7fc00000u) : scale;
+  }
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    int ch = f + 4 * j;
+    auto a = bad ? char4(0) : char4(clamp(rint(v[j] / scale), -127.f, 127.f));
+    pv[stream_index(i, ch)] = as_type<uint>(a);
+    if (rotate) {
+      auto b = bad ? char4(0) : char4(clamp(rint(k[j] / scale), -127.f, 127.f));
+      pk[pair_index(i, ch)] = as_type<uint>(b);
+    }
+  }
+}
+
+kernel void g4_both_restore(device const uint *k [[buffer(0)]], device const uint *v [[buffer(1)]],
+                            device const float *ks [[buffer(2)]], device const float *vs [[buffer(3)]],
+                            device bfloat4 *keys [[buffer(4)]], device bfloat4 *values [[buffer(5)]],
+                            constant int &n [[maybe_unused]] [[buffer(6)]],
+                            uint id [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  int i = int(id) / 32, f = 16 * int(lane);
+  float4 a[4], b[4];
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    int ch = f + 4 * j;
+    b[j] = float4(as_type<char4>(v[stream_index(i, ch)]));
+    a[j] = ch % 256 < 64 ? float4(as_type<char4>(k[pair_index(i, ch)])) : b[j];
+    a[j] *= ks[i];
+    b[j] *= vs[i];
+  }
+
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    keys[id * 4 + j] = bfloat4(a[j]);
+    values[id * 4 + j] = bfloat4(b[j]);
+  }
+}

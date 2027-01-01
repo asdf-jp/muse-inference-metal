@@ -8,19 +8,27 @@ git merge-base --is-ancestor 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 HEAD
 git diff 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 HEAD -- python/src/muse_inference
 ```
 
-Both variants use the same branch. Run the build from `metal/` in a checkout or in the [source archive](distribution.md#source-package). The builder also reads the parent directory. The archive requires neither Git history nor a submodule checkout.
+## Two launchers and one HTTP application
+
+Use [Gemma](gemma4-runtime.md) for MLX safetensors or Glimmer for the ExecuTorch export. Each launcher imports the rc7 server in its own environment. Glimmer uses the native batching adapter. Gemma supplies a serving factory to the same HTTP application and keeps its build, template, draft and cache management separate. No model auto-detection or worker replacement is needed.
+
+## Glimmer source layout
+
+Both Glimmer variants use the same branch. Run the build from `metal/` in a checkout or in the [source archive](distribution.md#source-package). The builder also reads the parent directory. The archive requires neither Git history nor a submodule checkout.
 
 ```text
 repository root
 ├── python/src/muse_inference/    shared app and Turbo chat changes
 ├── models.yaml, default_config.toml, packaging/native/CMakeLists.txt
 └── metal/
+    ├── gemma4.py                 MLX launcher
+    ├── optimizations/gemma4/     Gemma runtime, input locks and kernels
     ├── glimmer.py, scripts/      build, validate and run
     ├── optimizations/glimmer/
     │   ├── common/               hardware checks, tokenizer and loader
     │   ├── exact/                Exact native and vendor changes
     │   └── turbo/                Turbo native and vendor changes
-    ├── checks/                   fixed-history test builds
+    ├── checks/                   Glimmer fixed-history builds and Gemma checks
     └── .local/<variant>/build-*/ generated locally, excluded from Git
 ```
 

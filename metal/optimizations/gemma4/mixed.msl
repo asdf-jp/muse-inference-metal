@@ -1,0 +1,328 @@
+// Temporary row-wise symmetric Q/K quantization happens upstream. Only the
+// shuffled operands below are private to one invocation. V stays BF16.
+kernel void g4_page_interleave(device const char *q [[maybe_unused]] [[buffer(0)]],
+                               device const uint2 *k [[buffer(1)]], device const bfloat *v [[buffer(2)]],
+                               device const bfloat *pk [[maybe_unused]] [[buffer(3)]],
+                               device const bfloat *pv [[buffer(4)]], device uint4 *ko [[buffer(5)]],
+                               device uint4 *vo [[buffer(6)]], constant PageInfo &info [[buffer(7)]],
+                               uint3 block [[threadgroup_position_in_grid]],
+                               uint simd [[simdgroup_index_in_threadgroup]],
+                               uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int f = int(block.z) * 4 + simd, row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+  int col = (lane & 1) * 4 + (lane & 8);
+  int head = block.y, n = (p.length + 127) & -128;
+  int tile = int(block.x), base = tile * 32;
+  int index = head * n / 32 + tile;
+  int out = (index * 16 + f) * 64 + int(lane);
+  int origin = base < info.prefix ? 0 : info.prefix;
+  int pos = base - origin;
+  auto value = base < info.prefix ? pv + head * info.vh : v + head * p.vh;
+  UNROLL
+  for (int t = 0; t < 2; ++t) {
+    int offset = (head * n + base + row + 16 * t) * 64 + f * 4 + col / 4;
+    uint2 lo = k[offset], hi = k[offset + 8 * 64];
+    ko[out + t * 32] = uint4(lo.x, hi.x, lo.y, hi.y);
+    UNROLL
+    for (int j = 0; j < 2; ++j) {
+      int ch = (2 * f + j) * 16;
+      B val = read_pair(value + ch + col, pos + 16 * t + row, 512, p.length - origin);
+      vo[(index * 32 + 2 * f + j) * 64 + t * 32 + lane] = as_type<uint4>(val);
+    }
+  }
+}
+
+// Physical scratch order can favor the SIMD producing QK or the group
+// normalizing it. The mapping is a permutation on each 128-vector tile.
+template <int mode> inline int panel_slot(int i) {
+  if constexpr (mode == 1)
+    return (i & 1) | ((i & 2) << 2) | ((i & 4) << 4) | ((i & 24) >> 2) | ((i & 96) >> 1);
+  if constexpr (mode == 2)
+    return (i & 71) | ((i & 8) << 2) | ((i & 48) >> 1);
+  if constexpr (mode == 3)
+    return (i & 3) | ((i & 4) << 3) | ((i & 56) >> 1) | (i & 64);
+  return i;
+}
+
+// The first region of a long append may already be in the required
+// D512 operand order. Only the appended suffix has a temporary panel.
+template <int cached>
+inline B read_panel(device const bfloat *recent, device const bfloat *saved, device const float *gain,
+                    int cut, int h, int col, int base, int t, int row, int lane, int f, int end) {
+  if constexpr (cached) {
+    if (base < cut) {
+      if constexpr (cached == 5)
+        return kv8_fragment<true>(saved + h * cut * 256, gain + h * cut, base, row, f, t, lane);
+      return operand<cached == 6, true>(saved + h * cut * 512, col, base, t, row, lane, f, cut);
+    }
+    base -= cut;
+  }
+  return operand<true>(recent, col, base, t, row, lane, f, end);
+}
+
+// Every SIMD group retains its 16 x 128 Q slice. Each cooperative tensor
+// consumes 32 features, integrating four integer MMA operations before any
+// scale or cross-group addition. Keep FP32 accumulators for softmax and PV.
+[[kernel, max_total_threads_per_threadgroup(2 * 128)]]
+void g4_page_read_74(device const uint2 *q [[buffer(0)]], device const uint4 *k [[buffer(1)]],
+                     device const bfloat *v [[buffer(2)]],
+                     device const bfloat *pk [[maybe_unused]] [[buffer(3)]],
+                     device const bfloat *pv [[buffer(4)]], device const float *qs [[buffer(5)]],
+                     device const float *ks [[buffer(6)]],
+                     device bfloat *out [[buffer(7)]],
+                     constant PageInfo &info [[buffer(8)]], uint3 tile [[threadgroup_position_in_grid]],
+                     uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int slice = int(simd) / 4, d = int(simd) % 4;
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+  int head = tile.y, first = tile.x;
+  {
+
+    int i = (head % 8) * ((p.rows + 16 * 2 - 1) / (16 * 2)) + first;
+    first = i / 8;
+    head = (head / 8) * 8 + i % 8;
+  }
+  int center = p.length - p.rows + 16 * first * 2;
+  int end = min(p.length, center + 16 * 2);
+  int start = 16 * (first * 2 + slice);
+  int q0 = head * ((p.rows + 31) & -32) + min(start, ((p.rows + 31) & -32) - 16);
+  int k0 = (head / 8) * ((p.length + 127) & -128);
+  constexpr auto desc =
+      matmul2d_descriptor(16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  auto l = op.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  auto r = op.template get_right_input_cooperative_tensor<int8_t, int8_t, int>();
+  using Left = remove_addrspace_t<decltype(l)>;
+  using Right = remove_addrspace_t<decltype(r)>;
+  auto dst = op.template get_destination_cooperative_tensor<Left, Right, int>();
+  auto alternate = op.template get_destination_cooperative_tensor<Left, Right, int>();
+
+  constexpr int teams = 4 / 1;
+  int band = d / teams, qpart = d % teams;
+  uint4 query_tiles[4 * 1];
+  F acc[8];
+  UNROLL
+  for (int f = 0; f < 4 * 1; ++f) {
+    int at = (q0 + row) * 64 + qpart * (16 * 1) + 4 * f + col / 4;
+    uint2 a = q[at], b = q[at + 8 * 64];
+    query_tiles[f] = uint4(a.x, b.x, a.y, b.y);
+  }
+  UNROLL
+  for (int f = 0; f < 8; ++f)
+    acc[f] = F(0);
+
+  using ScorePart = int4;
+  threadgroup ScorePart partial[2][teams][128 * 1];
+  threadgroup bfloat4 values[2][(128 * 1)];
+  threadgroup float adjust[2][16];
+  int index = row * 8 + col / 4, point = d * 32 + lane;
+  int who = point / 8;
+  int bound = min(p.length, p.length - p.rows + start + who + 1);
+  auto scratch = partial[slice];
+  auto post = values[slice];
+  auto factors = adjust[slice];
+  constexpr float empty = -1.e30f;
+  float2 peak(empty), mass(0.f);
+  const int qstride = (p.rows + 31) & -32;
+  const int kstride = (p.length + 127) & -128;
+  float factor_q[1];
+  UNROLL
+  for (int j = 0; j < 1; ++j)
+    factor_q[j] = qs[q0 + (who) + (head * (1 - 1) + j) * qstride] * 1.44269504089f;
+
+  int cut = 0;
+  int live = k0 - (head / 8) * cut;
+  auto vg = ks;
+  k += live * 32 + qpart * (256 * 1) + int(lane);
+  ks += 1 * k0;
+  v += live * 512;
+  int begin = 0;
+
+  uint4 next_k[2];
+  {
+    UNROLL
+    for (int i = 0; i < 2; ++i)
+      next_k[i] = k[(begin + 32 * band) * 32 + 32 * i];
+  }
+
+  for (int base = begin; base < end; base += 32 * 1) {
+    UNROLL
+    for (int bindex = 0; bindex < 1 / 1; ++bindex) {
+      int block = bindex + band;
+      UNROLL
+      for (int j = 0; j < 16; ++j) {
+        dst[j] = 0;
+      }
+      UNROLL
+      for (int f = 0; f < 4 * 1; ++f) {
+        uint4 words = query_tiles[f];
+        uint4 a, b;
+        if (f * 2 < 2) {
+          a = next_k[2 * f];
+          b = next_k[2 * f + 1];
+        } else {
+          auto source = k;
+          int offset = base + 32 * block;
+
+          a = source[offset * 32 + f * 64];
+          b = source[offset * 32 + f * 64 + 32];
+        }
+        UNROLL
+        for (int w = 0; w < 4; ++w) {
+          char4 x = as_type<char4>(words[w]);
+          char4 lo = as_type<char4>(a[w]), hi = as_type<char4>(b[w]);
+          UNROLL
+          for (int j = 0; j < 4; ++j) {
+            l[w * 4 + j] = x[j];
+            r[(w / 2) * 16 + (w % 2) * 4 + j] = lo[j];
+            r[(w / 2) * 16 + (w % 2) * 4 + j + 8] = hi[j];
+          }
+        }
+        op.run(l, r, dst);
+      }
+
+      UNROLL
+      for (int u = 0; u < 4; ++u) {
+        int j = u * 4;
+        int at = block * 128 + panel_slot<0>(index + (u & 1) * 64 + (u / 2) * 4);
+        int4 contribution(dst[j], dst[j + 1], dst[j + 2], dst[j + 3]);
+        {
+          scratch[qpart][at] = contribution;
+        }
+      }
+    }
+    B early_v[4];
+    {
+      UNROLL
+      for (int i = 0; i < 4; ++i)
+        early_v[i] =
+            operand<true>(v, col, base, (i / 2) % 2, row, lane, d * 8 + 2 * (i / 4) + i % 2, p.length);
+    }
+    int next = (base + 32 * 1 < end ? base + 32 * 1 : base) + 32 * band;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    B prob[2 * 1];
+    float2 scale;
+    {
+      float4 logits[1];
+      float high = peak.x;
+      UNROLL
+      for (int b = 0; b < 1; ++b) {
+        int n = base + 32 * b + 4 * (lane & 7);
+        float4 score = 0.f;
+        UNROLL
+        for (int i = 0; i < 1; ++i) {
+          int addr = panel_slot<0>(point) + 128 * b;
+          float4 full;
+          {
+            int4 total = 0;
+            {
+              UNROLL
+              for (int g = 0; g < teams / 1; ++g)
+                total += scratch[i * (teams / 1) + g][addr];
+            }
+            full = float4(total);
+          }
+          float4 gain = (*reinterpret_cast<device const float4 *>(ks + n + i * kstride));
+          score += full * factor_q[i] * gain;
+        }
+        if (base + 32 * (b + 1) > center)
+          score = select(float4(empty), score, n + int4(0, 1, 2, 3) < bound);
+        high = max(high, max(max(score.x, score.y), max(score.z, score.w)));
+        logits[b] = score;
+      }
+      float factor = 1.f;
+      {
+        UNROLL
+        for (int m = 1; m < 8; m *= 2)
+          high = max(high, simd_shuffle_xor(high, m));
+
+        factor = fast::exp2(peak.x - high);
+        peak.x = high;
+      }
+      float sum = 0.f;
+      UNROLL
+      for (int b = 0; b < 1; ++b) {
+        float4 e = fast::exp2(logits[b] - high);
+        sum += (e.x + e.y) + (e.z + e.w);
+        post[panel_slot<0>(point) + 128 * b] = bfloat4(e);
+      }
+      mass.x = fma(mass.x, factor, sum);
+      if ((lane & 7) == 0)
+        factors[who] = factor;
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      scale = float2(factors[row], factors[row + 8]);
+      UNROLL
+      for (int t = 0; t < 2 * 1; ++t) {
+        int j = index + (t % 2) * 4 + (t / 2) * 128;
+        bfloat4 lo = post[panel_slot<0>(j)], hi = post[panel_slot<0>(j + 64)];
+        prob[t] = B(lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w);
+      }
+    }
+    {
+      UNROLL
+      for (int i = 0; i < 2; ++i)
+        next_k[i] = k[next * 32 + 32 * i];
+    }
+    if (simd_any(any(scale != 1.f))) {
+      UNROLL
+      for (int f = 0; f < 8; ++f) {
+        UNROLL
+        for (int j = 0; j < 8; ++j)
+          acc[f][j] *= scale[j / 4];
+      }
+    }
+    {
+      UNROLL
+      for (int f = 0; f < 8; f += 2) {
+        UNROLL
+        for (int block = 0; block < 1; ++block) {
+          int start_k = base + 32 * block;
+          B a, b, c, e;
+          if (!block && 2 * f < 4) {
+            a = early_v[2 * f];
+            b = early_v[2 * f + 1];
+          } else {
+            a = read_panel<0>(v, pv, vg, cut, head / 8, col, start_k, 0, row, lane, d * 8 + f, p.length);
+            b = read_panel<0>(v, pv, vg, cut, head / 8, col, start_k, 0, row, lane, d * 8 + f + 1, p.length);
+          }
+          if (!block && 2 * f + 2 < 4) {
+            c = early_v[2 * f + 2];
+            e = early_v[2 * f + 3];
+          } else {
+            c = read_panel<0>(v, pv, vg, cut, head / 8, col, start_k, 1, row, lane, d * 8 + f, p.length);
+            e = read_panel<0>(v, pv, vg, cut, head / 8, col, start_k, 1, row, lane, d * 8 + f + 1, p.length);
+          }
+          product<false>(prob[2 * block], a, b, acc[f], acc[f + 1]);
+          product<false>(prob[2 * block + 1], c, e, acc[f], acc[f + 1]);
+        }
+      }
+    }
+  }
+  {
+    UNROLL
+    for (int m = 1; m < 8; m *= 2)
+      mass.x += simd_shuffle_xor(mass.x, m);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if ((lane & 7) == 0)
+      factors[who] = 1.f / mass.x;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    mass = float2(factors[row], factors[row + 8]);
+  }
+
+  UNROLL
+  for (int side = 0; side < 2; ++side) {
+    float inv = (mass[side]);
+    int pos = start + row + side * 8;
+    if (pos >= p.rows)
+      continue;
+    int addr = (pos * 32 + head) * 512 + d * 128 + col;
+    UNROLL
+    for (int f = 0; f < 8; ++f) {
+      F y = acc[f];
+      int j = side * 4;
+      float4 value(y[j], y[j + 1], y[j + 2], y[j + 3]);
+      *reinterpret_cast<device bfloat4 *>(out + addr + 16 * f) = bfloat4(value * inv);
+    }
+  }
+}

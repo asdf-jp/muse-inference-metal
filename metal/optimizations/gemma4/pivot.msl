@@ -1,0 +1,97 @@
+// Preserve the 1024-thread reduction order while reducing the barrier
+// count. A worker processes the same lane in 1, 2 or 4 original SIMD
+// groups. The two reductions have disjoint storage until the group exits.
+template <int count>
+inline float pivot_inverse(thread const bfloat4 (&v)[count], thread const bfloat4 (&y)[count],
+                           threadgroup float *scratch, uint sg, uint lane) {
+  static_assert(count == 1 || count == 2 || count == 4);
+  EXPAND
+  for (int i = 0; i < count; ++i) {
+    float local = simd_sum(squared(squared(0.f, v[i]), y[i]));
+    if (lane == 0)
+      scratch[sg + i * (32 / count)] = local;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  return precise::rsqrt(simd_sum(scratch[lane]) / 5376.f + 1.e-6f);
+}
+
+// A one-SIMD-group Down projection can leave independent FP32
+// streams. The 4-stream version has exactly the same lane sums as
+// the resident four-way reduction. Preserve both BF16 boundaries.
+template <int parts>
+inline bfloat4 pivot_term(device const conditional_t<parts != 0, float4, bfloat4> *values, int pos,
+                          int length) {
+  if constexpr (!parts)
+    return values[pos];
+  else {
+    float4 total = values[pos];
+    EXPAND
+    for (int part = 1; part < parts; ++part)
+      total += values[pos + part * length];
+    return bfloat4(total);
+  }
+}
+
+[[kernel, max_total_threads_per_threadgroup(1024 / 1)]]
+void g4_pivot_12(device const bfloat4 *skip [[buffer(0)]], device const bfloat4 *projected [[buffer(1)]],
+                 device const bfloat4 *post [[buffer(2)]], device const bfloat4 *pre [[buffer(3)]],
+                 device const bfloat *scalar [[buffer(4)]], device bfloat4 *residual [[buffer(5)]],
+                 device bfloat4 *next [[buffer(6)]], uint grid [[threadgroups_per_grid]],
+                 uint row [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
+                 uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float scratch[64];
+  constexpr int stride = 1024 / 1;
+  bfloat4 x[1], y[1];
+  bfloat4 add[1][2], gain[1][2], weight[1][2];
+  bfloat factor = scalar[0];
+  EXPAND
+  for (int i = 0; i < 1; ++i) {
+    int t = int(tid) + i * stride;
+    int pos = int(row) * 1344 + t;
+    x[i] = pivot_term<0>(projected, pos, 1344 * grid);
+    y[i] = t < 320 ? pivot_term<0>(projected, pos + 1024, 1344 * grid) : bfloat4(0);
+    add[i][0] = skip[pos];
+    gain[i][0] = post[t];
+    weight[i][0] = pre[t];
+    if (t < 320) {
+      add[i][1] = skip[pos + 1024];
+      gain[i][1] = post[t + 1024];
+      weight[i][1] = pre[t + 1024];
+    }
+  }
+  float r = pivot_inverse<1>(x, y, scratch, sg, lane);
+  EXPAND
+  for (int i = 0; i < 1; ++i) {
+    int t = int(tid) + i * stride;
+    int pos = int(row) * 1344 + t;
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      if (!h || t < 320) {
+        int element = pos + 1024 * h;
+        bfloat4 z = h ? y[i] : x[i];
+        auto w = (gain[i][h]);
+        auto a = (add[i][h]);
+        auto delta = bfloat4(float4(w) * float4(bfloat4(float4(z) * r)));
+        auto result = bfloat4(float4(bfloat4(float4(a) + float4(delta))) * float(factor));
+        residual[element] = result;
+        if (h)
+          y[i] = result;
+        else
+          x[i] = result;
+      }
+    }
+  }
+  float s = pivot_inverse<1>(x, y, scratch + 32, sg, lane);
+  EXPAND
+  for (int i = 0; i < 1; ++i) {
+    int t = int(tid) + i * stride;
+    int pos = int(row) * 1344 + t;
+    auto lower = ((weight[i][0])) * bfloat4(float4(x[i]) * s);
+    next[pos] = lower;
+
+    if (t < 320) {
+      auto higher = ((weight[i][1])) * bfloat4(float4(y[i]) * s);
+      next[pos + 1024] = higher;
+    }
+  }
+}

@@ -1,0 +1,42 @@
+// The second dispatch handles the live BF16 suffix, after the INT8
+// partitions. Both dispatches use the same input slots and distinct
+// indices into one partial-result array.
+template <bool cross>
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void stored_pages(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                  device const bfloat *v [[buffer(2)]],
+                  device const bfloat *pk [[maybe_unused]] [[buffer(3)]],
+                  device const bfloat *pv [[maybe_unused]] [[buffer(4)]],
+                  device const float *ks [[maybe_unused]] [[buffer(5)]],
+                  device const float *vs [[maybe_unused]] [[buffer(6)]], device half *partial [[buffer(7)]],
+                  device float2 *stats [[buffer(8)]], constant PageInfo &info [[buffer(9)]],
+                  uint3 tile [[threadgroup_position_in_grid]], uint simd [[simdgroup_index_in_threadgroup]],
+                  uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float4 scores[7][8][32];
+  threadgroup bfloat4 prob[8][32];
+  threadgroup float factors[32];
+  constant auto &p = info.att;
+  tile.x += uint(info.prefix / p.step);
+  if constexpr (cross) {
+    auto scratch = reinterpret_cast<threadgroup float4(*)[4][32]>(scores);
+    uint3 pair = uint3(tile.xy, 2 * tile.z);
+    for (int i = 0; i < 2 && int(2 * pair.z) < p.rows; ++i, ++pair.z) {
+      if (i)
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+      grouped_block<512, false, false, false, false, 8, true>(q, k, v, partial, stats, p, pair, simd, lane,
+                                                              scratch, info.prefix, p.kh, p.vh);
+    }
+  } else {
+    reduce_four<true, false>(q, k, v, partial, stats, p, tile, simd, lane, scores, prob, factors, info.prefix,
+                             p.kh, p.vh);
+  }
+}
+
+template [[host_name("g4_page_bytes_0_cross")]] kernel void
+stored_pages<true>(device const bfloat *, device const bfloat *, device const bfloat *, device const bfloat *,
+                   device const bfloat *, device const float *, device const float *, device half *,
+                   device float2 *, constant PageInfo &, uint3, uint, uint);
+template [[host_name("g4_page_bytes_0_tree")]] kernel void
+stored_pages<false>(device const bfloat *, device const bfloat *, device const bfloat *,
+                    device const bfloat *, device const bfloat *, device const float *, device const float *,
+                    device half *, device float2 *, constant PageInfo &, uint3, uint, uint);

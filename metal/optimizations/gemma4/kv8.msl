@@ -1,0 +1,12 @@
+template <bool restore>
+inline B kv8_fragment(device const bfloat *bytes, device const float *scales, int base, int row, int f, int t,
+                      int lane) {
+  int at = base * 64 + f * 64 + t * 32 + lane;
+  uint2 x = reinterpret_cast<device const uint2 *>(bytes)[at];
+  float4 a = float4(as_type<char4>(x.x)), b = float4(as_type<char4>(x.y));
+  if constexpr (restore) {
+    a *= scales[base + 16 * t + row];
+    b *= scales[base + 16 * t + row + 8];
+  }
+  return B(F(a, b));
+}

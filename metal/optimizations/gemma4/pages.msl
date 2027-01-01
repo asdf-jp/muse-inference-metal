@@ -1,0 +1,68 @@
+// Append-only prefix + private suffix. All positions and sizes are logical,
+// independent of either backing pitch. No allocation for a concatenated KV.
+struct PageInfo {
+  Attention att;
+  int prefix, kh, vh;
+};
+
+kernel void g4_page_line(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                         device const bfloat *v [[buffer(2)]], device const bfloat *pk [[buffer(3)]],
+                         device const bfloat *pv [[buffer(4)]], device float *partial [[buffer(5)]],
+                         device float2 *stats [[buffer(6)]], constant PageInfo &info [[buffer(7)]],
+                         uint3 tile [[threadgroup_position_in_grid]],
+                         uint simd [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float4 shared[4][4][32];
+  constant auto &p = info.att;
+  int begin = int(tile.x) * 512;
+  if (begin < info.prefix) {
+    grouped_block<512, false, false, true, false, 4, false, false>(q, pk, pv, partial, stats, p, tile, simd,
+                                                                   lane, shared, 0, info.kh, info.vh);
+  } else if (begin + 512 <= p.length - ((p.rows))) {
+    grouped_block<512, false, false, true>(q, k, v, partial, stats, p, tile, simd, lane, shared, info.prefix);
+  } else {
+    grouped_block<512, false, false, false, false, 4, false>(q, k, v, partial, stats, p, tile, simd, lane,
+                                                             shared, info.prefix);
+  }
+}
+
+[[kernel, max_total_threads_per_threadgroup(32 * 8)]]
+void g4_page_cross_7(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                     device const bfloat *v [[buffer(2)]], device const bfloat *pk [[buffer(3)]],
+                     device const bfloat *pv [[buffer(4)]], device float *partial [[buffer(5)]],
+                     device float2 *stats [[buffer(6)]], constant PageInfo &info [[buffer(7)]],
+                     uint3 tile [[threadgroup_position_in_grid]],
+                     uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float4 stores[8 * 2][4][32];
+  constant auto &p = info.att;
+  bool prev = int(tile.x) * p.step < info.prefix;
+
+  grouped_four<8, false, true>(q, prev ? pk : k, prev ? pv : v, partial, stats, p, tile, simd, lane, stores,
+                               prev ? 0 : info.prefix, prev ? info.kh : p.kh, prev ? info.vh : p.vh);
+}
+
+// Only the seven cross-SIMD score fragments are narrowed. The owning
+// SIMD's dot products and the entire softmax/weighted sum remain FP32.
+// Six adjacent rows amortize K/V reads across 48 grouped queries.
+template <int pack, typename T, typename Partial = float>
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void compact_scores(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                    device const bfloat *v [[buffer(2)]], device const bfloat *pk [[buffer(3)]],
+                    device const bfloat *pv [[buffer(4)]], device Partial *partial [[buffer(5)]],
+                    device float2 *stats [[buffer(6)]], constant PageInfo &info [[buffer(7)]],
+                    uint3 tile [[threadgroup_position_in_grid]], uint simd [[simdgroup_index_in_threadgroup]],
+                    uint lane [[thread_index_in_simdgroup]]) {
+  alignas(16) threadgroup T scores[pack == 4 && sizeof(T) == 8 ? 8 : 7][2 * pack][32];
+  threadgroup bfloat4 prob[2 * pack][32];
+  threadgroup float factors[8 * pack];
+  constant auto &p = info.att;
+  bool prev = int(tile.x) * p.step < info.prefix;
+  reduce_four<pack == 4, false, 0, pack, T>(q, prev ? pk : k, prev ? pv : v, partial, stats, p, tile, simd,
+                                            lane, scores, prob, factors, prev ? 0 : info.prefix,
+                                            prev ? info.kh : p.kh, prev ? info.vh : p.vh);
+}
+
+template [[host_name("g4_page_tree_51")]] kernel void
+compact_scores<4, float4, half>(device const bfloat *, device const bfloat *, device const bfloat *,
+                                device const bfloat *, device const bfloat *, device half *, device float2 *,
+                                constant PageInfo &, uint3, uint, uint);

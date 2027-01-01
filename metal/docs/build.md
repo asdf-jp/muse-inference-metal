@@ -2,6 +2,8 @@
 
 [Quick start](../README.md) · [Source dependencies](../sources.lock.json) · [Python wheels](../requirements.lock) · [Model hashes](../model.lock.json)
 
+This guide covers Glimmer Exact and Turbo. For Gemma, follow the [MLX installation and build](gemma4.md#install) in a separate virtual environment.
+
 ## What you need
 
 Build for Apple silicon in a native arm64 terminal. The [rc7 package](https://pypi.org/project/muse-inference/0.1.0rc7/) requires macOS 26.2 or later. The tested configuration is an 80-core M5 Ultra with 256 GiB running macOS 27.0 (26A428).

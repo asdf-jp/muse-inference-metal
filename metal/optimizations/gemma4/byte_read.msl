@@ -1,0 +1,268 @@
+// D512 long prompts. Q and K use the same 128-channel rotation as
+// g4_stream_key. A V operand is scaled independently for each key,
+// so future values cannot influence the precision of an earlier query.
+// The transient operands use exactly the same order as the frozen prefix.
+kernel void g4_page_stage8(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                           device const bfloat *v [[buffer(2)]], device const bfloat *pk [[buffer(3)]],
+                           device const bfloat *pv [[buffer(4)]], device uint *bq [[buffer(5)]],
+                           device uint *bk [[buffer(6)]], device char *bv [[buffer(7)]],
+                           device float *qs [[buffer(8)]], device float *ks [[buffer(9)]],
+                           device float *vs [[buffer(10)]], constant PageInfo &info [[buffer(11)]],
+                           uint tid [[thread_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int m = (p.rows + 31) & -32, n = (p.length + 31) & -32;
+  int i = int(tid) >> 5;
+  bool query = i < 32 * m, value = i >= 32 * m + 4 * n;
+  i -= query ? 0 : 32 * m + (value ? 4 * n : 0);
+  int stride = query ? m : n, h = i / stride, row = i % stride;
+  bool frozen = !query && row < info.prefix;
+  auto key = frozen ? pk : k;
+  auto val = frozen ? pv : v;
+  auto src = query ? q : value ? val : key;
+  int pitch = query ? p.qh : value ? (frozen ? info.vh : p.vh) : (frozen ? info.kh : p.kh);
+  int offset = h * pitch + (query ? row * p.qt : 512 * (row - (frozen ? 0 : info.prefix)));
+  float4 x[4];
+  bool bad = false, valid = row < (query ? p.rows : p.length);
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    int pos = offset + int(lane) * 16 + j * 4;
+    x[j] = valid ? float4(*reinterpret_cast<device const bfloat4 *>(src + pos)) : float4(0);
+    bad |= any((as_type<uint4>(x[j]) & 0x7f800000u) == 0x7f800000u);
+  }
+  // The host selects a plain append (1), prompt (512), or prompt with
+  // log scales and shifted V codes (515). These working planes are private.
+  bool shared = p.step == 1;
+  if (!value && !shared)
+    spread<128>(x, lane);
+  float top = 0.f;
+  UNROLL
+  for (int j = 0; j < 4; ++j)
+    top = max(top, abs_maximum(x[j]));
+  top = simd_max(top);
+  bad = simd_any(bad);
+  float scale = value ? (top > 0.f && !bad ? precise::divide(top, 127.f) : 1.f) : top / 127.f;
+  if (!lane)
+    (query ? qs : value ? vs : ks)[i] = bad ? as_type<float>(0x7fc00000u) : scale;
+  if (value && !lane && p.step == 515)
+    vs[4 * n + i] = bad ? as_type<float>(0x7fc00000u) : fast::log2(max(scale, 0x1p-20f));
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    int ch = int(lane) * 16 + 4 * j;
+    float4 a = value ? x[j] / scale : precise::divide(x[j], float4(top > 0.f ? top : 1.f)) * 127.f;
+    auto code = bad ? char4(0) : char4(clamp(rint(a), -127.f, 127.f));
+    if (value && p.step == 515)
+      code = as_type<char4>(as_type<uint>(code) ^ 0x80808080u);
+    if (value && shared) {
+      reinterpret_cast<device uint *>(bv)[stream_index(i, ch)] = as_type<uint>(code);
+    } else if (value) {
+      UNROLL
+      for (int t = 0; t < 4; ++t)
+        bv[pv_byte(h, n, row, ch + t)] = code[t];
+    } else {
+      (query ? bq : bk)[query ? i * 128 + ch / 4 : stream_index(i, ch)] = as_type<uint>(code);
+    }
+  }
+}
+
+// Separate four-SIMD reductions for each 16-query slice. The second
+// matrix product is signed INT8 too, with an independent P*gain scale
+// for each 32-key softmax tile. The normalizing sum stays in FP32.
+template <int slices, int schedule>
+[[kernel, max_total_threads_per_threadgroup(128 * slices)]]
+void byte_prompt(device const uint2 *query [[buffer(0)]], device const uint4 *key [[buffer(1)]],
+                 device const uint4 *val [[buffer(2)]], device const uint4 *pk [[buffer(3)]],
+                 device const uint4 *pv [[buffer(4)]], device const float *qs [[buffer(5)]],
+                 device const float *ks [[buffer(6)]], device const float *vs [[buffer(7)]],
+                 device const float *k0 [[buffer(8)]], device const float *v0 [[buffer(9)]],
+                 device bfloat *out [[buffer(10)]], constant PageInfo &info [[buffer(11)]],
+                 uint3 tile [[threadgroup_position_in_grid]], uint simd [[simdgroup_index_in_threadgroup]],
+                 uint lane [[thread_index_in_simdgroup]]) {
+  constant auto &p = info.att;
+  int s = int(simd) / 4, d = int(simd) % 4;
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+  int group = tile.y / 8, blocks = (p.rows + 16 * slices - 1) / (16 * slices);
+  int z = (tile.y % 8) * blocks + int(tile.x);
+  int head = group * 8 + z % 8, first = (z / 8) * 16 * slices, start = first + 16 * s;
+  int pos = row + start, center = p.length - p.rows + first;
+  constexpr bool interval = (schedule == 9);
+  int at = int(tile.z), whole = (p.length - p.rows - p.branch[0]) / 32;
+  int lower = interval ? 32 * (whole * at / p.parts) : 0;
+  int end =
+      interval && at + 1 < p.parts ? 32 * (whole * (at + 1) / p.parts) : min(p.length, center + 16 * slices);
+  int cut = info.prefix;
+  int m = (p.rows + 31) & -32, n = (p.length - cut + 31) & -32;
+  int offset = head * m + min(start, m - 16);
+  int index = row * 8 + col / 4, point = d * 32 + lane, who = point / 8;
+  int bound = min(p.length, p.length - p.rows + start + who + 1);
+  float qgain = qs[offset + who] * 1.44269504089f;
+  uint4 cache_q[4];
+  UNROLL
+  for (int f = 0; f < 4; ++f) {
+    int at = (offset + row) * 64 + d * 16 + 4 * f + col / 4;
+    auto a = query[at], b = query[at + 8 * 64];
+    cache_q[f] = uint4(a.x, b.x, a.y, b.y);
+  }
+  threadgroup int4 pieces[slices][4][128];
+
+  using Panel = uint;
+  threadgroup Panel post[slices][128];
+  threadgroup float factor[slices][16], gains[slices][16];
+  float peak = -1.e30f, mass = 0.f;
+  F acc[8] = {};
+  int word = d * 256 + int(lane);
+
+  for (int base = lower; base < end; base += 32) {
+    bool old = base < cut;
+    int begin = old ? group * cut + base : group * n + base - cut;
+
+    auto k = (old ? pv : key) + begin * 32 + word;
+    auto v = (old ? pv : val) + begin * 32 + word;
+    uint4 operands[8];
+    UNROLL
+    for (int u = 0; u < 8; ++u) {
+      if (old && !(d & 1) && u < 4)
+        operands[u] = pk[begin * 8 + (d / 2) * 128 + 32 * u + int(lane)];
+      else
+        operands[u] = k[32 * u];
+    }
+    paired_score8<4>(cache_q, operands, pieces[s][d], index);
+    uint4 first_v[2];
+    first_v[0] = v[0];
+    first_v[1] = v[32];
+    int j = 4 * (lane & 7);
+    float4 gain = *reinterpret_cast<device const float4 *>((old ? k0 : ks) + begin + j);
+    float4 multi = *reinterpret_cast<device const float4 *>((old ? v0 : vs) + begin + j);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    int4 sum = 0;
+    UNROLL
+    for (int b = 0; b < 4; ++b)
+      sum += pieces[s][b][point];
+    float4 score = float4(sum) * qgain * gain;
+    if (base + 32 > center)
+      score = select(float4(-1.e30f), score, base + j + int4(0, 1, 2, 3) < bound);
+    float alpha = 1.f, rescale;
+    {
+      float top = max(peak, max(max(score.x, score.y), max(score.z, score.w)));
+      UNROLL
+      for (int i = 1; i < 8; i *= 2)
+        top = max(top, simd_shuffle_xor(top, i));
+      rescale = fast::exp2(peak - top);
+      peak = top;
+      float4 e = fast::exp2(score - top);
+      mass = fma(mass, rescale, (e.x + e.y) + (e.z + e.w));
+      e *= multi;
+      float high = max(max(e.x, e.y), max(e.z, e.w));
+      UNROLL
+      for (int i = 1; i < 8; i *= 2)
+        high = max(high, simd_shuffle_xor(high, i));
+      alpha = high > 1.e-30f ? high * (1.f / 127.f) : 1.f;
+      post[s][point] = as_type<uint>(char4(clamp(rint(e / alpha), 0.f, 127.f)));
+    }
+    if (!(lane & 7)) {
+      gains[s][who] = alpha;
+      factor[s][who] = rescale;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float2 adjust(factor[s][row], factor[s][row + 8]);
+    Panel x0 = post[s][index], x1 = post[s][index + 64];
+    Panel y0 = post[s][index + 4], y1 = post[s][index + 68];
+    float2 scales = float2(gains[s][row], gains[s][row + 8]);
+    if (simd_any(any(adjust != 1.f))) {
+      UNROLL
+      for (int f = 0; f < 8; ++f) {
+        UNROLL
+        for (int j = 0; j < 8; ++j)
+          acc[f][j] *= adjust[j / 4];
+      }
+    }
+    UNROLL
+    for (int f = 0; f < 8; f += 2) {
+      uint4 a = (f == 0) ? first_v[0] : v[32 * f];
+      uint4 b = (f == 0) ? first_v[1] : v[32 * f + 32];
+      if constexpr (schedule & 1) {
+        if (old && ((d & 1) || f >= 4)) {
+          a = operands[f];
+          b = operands[f + 1];
+        }
+      }
+      weighted_sum8<true>(uint4(x0, x1, y0, y1), a, b, scales, acc[f], acc[f + 1]);
+    }
+  }
+
+  UNROLL
+  for (int i = 1; i < 8; i *= 2)
+    mass += simd_shuffle_xor(mass, i);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if constexpr (interval) {
+    auto rows = reinterpret_cast<device float *>(out);
+    if (!(lane & 7) && start + who < p.rows) {
+      int item = ((start + who) * 32 + head) * p.parts + at;
+      *reinterpret_cast<device float4 *>(rows + 516 * item + 512) = float4(peak, mass, 0, 0);
+    }
+    UNROLL
+    for (int t = 0; t < 2; ++t) {
+      if (pos + 8 * t >= p.rows)
+        continue;
+      int item = ((pos + 8 * t) * 32 + head) * p.parts + at;
+      int base = item * 516 + d * 128 + col * 2, j = 4 * t;
+      UNROLL
+      for (int f = 0; f < 8; ++f) {
+        F y = acc[f];
+        auto v = float4(y[j], y[j + 1], y[j + 2], y[j + 3]);
+        *reinterpret_cast<device float4 *>(rows + base + (f / 2) * 32 + (f & 1) * 4) = v;
+      }
+    }
+    return;
+  }
+  if (!(lane & 7))
+    factor[s][who] = 1.f / mass;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int t = 0; t < 2; ++t) {
+    if (pos + 8 * t >= p.rows)
+      continue;
+    int base = ((pos + 8 * t) * 32 + head) * 512 + d * 128 + (col * 2), j = 4 * t;
+    float norm = factor[s][row + 8 * t];
+    UNROLL
+    for (int f = 0; f < 8; ++f) {
+      F y = acc[f];
+      auto v = float4(y[j], y[j + 1], y[j + 2], y[j + 3]);
+      *reinterpret_cast<device bfloat4 *>(out + base + (((f / 2) * 32 + (f & 1) * 4))) = bfloat4(v * norm);
+    }
+  }
+}
+
+template [[host_name("g4_page_dual_127")]] kernel void
+byte_prompt<2, 0>(device const uint2 *, device const uint4 *, device const uint4 *, device const uint4 *,
+                  device const uint4 *, device const float *, device const float *, device const float *,
+                  device const float *, device const float *, device bfloat *, constant PageInfo &, uint3,
+                  uint, uint);
+template [[host_name("g4_page_dual_165")]] kernel void
+byte_prompt<1, 1>(device const uint2 *, device const uint4 *, device const uint4 *, device const uint4 *,
+                  device const uint4 *, device const float *, device const float *, device const float *,
+                  device const float *, device const float *, device bfloat *, constant PageInfo &, uint3,
+                  uint, uint);
+template [[host_name("g4_page_dual_221")]] kernel void
+byte_prompt<1, 9>(device const uint2 *, device const uint4 *, device const uint4 *, device const uint4 *,
+                  device const uint4 *, device const float *, device const float *, device const float *,
+                  device const float *, device const float *, device bfloat *, constant PageInfo &, uint3,
+                  uint, uint);
+
+kernel void g4_combine_append(device const float4 *partial [[buffer(0)]], device bfloat4 *out [[buffer(1)]],
+                              constant int &count [[buffer(2)]], uint item [[threadgroup_position_in_grid]],
+                              uint lane [[thread_index_in_threadgroup]]) {
+  auto base = partial + item * count * 129;
+  float high = base[128].x;
+  for (int i = 1; i < count; ++i)
+    high = max(high, base[129 * i + 128].x);
+  float denominator = 0.f;
+  float4 sum = 0.f;
+  for (int i = 0; i < count; ++i) {
+    float4 state = base[129 * i + 128];
+    float scale = fast::exp2(state.x - high);
+    sum = fma(base[129 * i + lane], scale, sum);
+    denominator = fma(state.y, scale, denominator);
+  }
+  out[item * 128 + lane] = bfloat4(sum * (1.f / denominator));
+}

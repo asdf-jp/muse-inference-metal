@@ -1,0 +1,52 @@
+// All paths in one Assistant step are alternatives at the same position.
+// Unlike the target row layout, the key is always borrowed from the
+// frozen model context. No KV output or position array is needed here.
+template <int D>
+kernel void draft_rotate(device const bfloat4 *q [[buffer(0)]], device const bfloat4 *weight [[buffer(1)]],
+                         device const float4 *freqs [[buffer(2)]], device bfloat4 *result [[buffer(3)]],
+                         constant int2 &args [[buffer(4)]], uint2 coord [[threadgroup_position_in_grid]],
+                         uint t [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+                         uint sg [[simdgroup_index_in_threadgroup]]) {
+  constexpr uint stride = D / 4, half_width = stride / 2;
+  int from = (coord.y * 32 + coord.x) * stride + t;
+  int to = ((coord.x * args.y + coord.y) * stride + t);
+  bfloat4 lo = q[from], hi = q[from + half_width];
+  float a = simd_sum(squared(0.f, lo));
+  float b = simd_sum(squared(0.f, hi));
+  threadgroup float stats[4];
+  float mass;
+  if constexpr (D == 512) {
+    if (!lane) {
+      stats[sg] = a;
+      stats[sg + 2] = b;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    mass = simd_sum(lane < 4 ? stats[lane] : 0.f);
+  } else
+    mass = a + b;
+  float inv = precise::rsqrt(mass / float(D) + 1.e-6f);
+  float4 x = float4(bfloat4(float4(lo) * inv) * weight[t]);
+  float4 y = float4(bfloat4(float4(hi) * inv) * weight[t + half_width]);
+  float4 frequency;
+  if constexpr (D == 512)
+    frequency = 1.f / freqs[t];
+  else
+    frequency = exp2((4.f * float(t) + float4(0, 1, 2, 3)) * (-13.287712379549449f / 128.f));
+  float4 angle = float(args.x) * frequency;
+  float4 c = fast::cos(angle), s = fast::sin(angle);
+  result[to] = bfloat4(x * c - y * s);
+  result[to + half_width] = bfloat4(x * s + y * c);
+}
+
+template [[host_name("g4_draft_rope_2561")]] kernel void
+draft_rotate<256>(device const bfloat4 *, device const bfloat4 *, device const float4 *, device bfloat4 *,
+                  constant int2 &, uint2, uint, uint, uint);
+template [[host_name("g4_draft_rope_5121")]] kernel void
+draft_rotate<512>(device const bfloat4 *, device const bfloat4 *, device const float4 *, device bfloat4 *,
+                  constant int2 &, uint2, uint, uint, uint);
+
+kernel void g4_draft_geglu(device const bfloat4 *block [[buffer(0)]], device bfloat4 *result [[buffer(1)]],
+                           uint i [[thread_position_in_grid]]) {
+  uint j = i + (i & ~2047u);
+  result[i] = activate(block[j], block[j + 2048]);
+}

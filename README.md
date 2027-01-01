@@ -1,8 +1,17 @@
 # muse-inference-metal
 
-Run **Muse Glimmer 1.5 30B** locally on Apple silicon. This fork of [Meta’s muse-inference](https://github.com/meta-models/muse-inference) tunes Metal kernels and shared prompt caching for the **M5 Ultra**.
+Run **Muse Glimmer 1.5 30B** or **Gemma 4 31B IT** locally on an Apple M5 Ultra. This fork of [Meta’s muse-inference](https://github.com/meta-models/muse-inference) adds Metal optimizations for Glimmer and a text runtime for Gemma. Both use the muse-inference rc7 HTTP server and support streaming chat on loopback.
 
-[Get started](metal/README.md) · [日本語](metal/docs/ja.md) · [Benchmarks](metal/docs/performance.md) · [Output compatibility](metal/docs/rc7.md)
+| Model | Start here | Configuration | Context | Benchmarks |
+|---|---|---|---:|---|
+| Muse Glimmer 1.5 30B | [English](metal/README.md#build) · [日本語](metal/docs/ja.md#ビルド) | `--variant exact` or `--variant turbo` | 1,048,576 | [Shared document](#glimmer-performance) |
+| Gemma 4 31B IT | [English](metal/docs/gemma4.md) · [日本語](metal/docs/gemma4-ja.md) | `--profile standard` (default) or `--profile turbo` | 262,144 | [Japanese chat](#gemma-performance) |
+
+Build from one checkout with a separate Python environment for each model. Download weights separately. Start one server at a time, read its model ID from `GET /v1/models` and send `POST /v1/chat/completions`. See the [shared client example](metal/examples/text_chat.py) and [supported Gemma requests](metal/docs/gemma4-api.md).
+
+## Glimmer performance
+
+[Benchmarks](metal/docs/performance.md) · [Output compatibility](metal/docs/rc7.md)
 
 [![Eight simultaneous requests on a cached 512K document. Median completion time was 47.09 seconds for Meta rc6, 37.22 for Exact and 9.82 for Turbo.](metal/docs/results/overview.svg)](metal/docs/performance.md#registered-document-eight-simultaneous-questions)
 
@@ -17,13 +26,32 @@ Run **Muse Glimmer 1.5 30B** locally on Apple silicon. This fork of [Meta’s mu
 | **Turbo** | For faster responses, especially when several requests share a long prompt. The same seed can produce different text. |
 | **Exact** | For checking agreement with Meta’s output. Use one slot on the official server and match the [prompt, settings and cache history](metal/docs/rc7.md). |
 
+## Gemma performance
+
+[Benchmarks](metal/docs/gemma4-results.md) · [Conversation review](metal/docs/gemma4-results.md#reading-the-conversations) · [Numerical checks](metal/docs/gemma4-results.md#numerical-checks)
+
+[![Gemma oQ4e at 32K. Standard and Turbo generated 89.95 and 96.06 tok/s. On later turns the first text appeared after a median of 95.8 and 87.2 ms.](metal/docs/gemma4-data/profiles.svg)](metal/docs/gemma4-results.md#six-japanese-roles-on-oq4e)
+
+**Turbo decoded 6.8% faster** than Standard across 60 Japanese replies per profile. Including the initial read, the first two replies took **13.71 s with Standard and 13.41 s with Turbo** on average. The 36 free-form replies exclude the turns that update or check a fact.
+
+[![Gemma Prefill and Decode for the standard IT target at 32K and oQ4e at 16K and 32K. On IT at 32K, Turbo reads 2,893 tok/s and generates 97.40 tok/s.](metal/docs/gemma4-data/throughput.svg)](metal/docs/gemma4-results.md#two-japanese-roles)
+
+This second test repeats two of the six roles at the same seeds. **IT** is the standard 4-bit model. **oQ4e** is a separate mixed-bit model. Gemma timings cover one active conversation after warm-up. The [workloads and timing boundaries](metal/docs/gemma4-results.md#what-was-measured) differ from Glimmer's.
+
+| Profile | When to use it |
+|---|---|
+| **Standard** | Start here. For English and code, try `--draft full` to let the Assistant propose from the full vocabulary. |
+| **Turbo** | For faster Japanese dialogue after [local Assistant calibration](metal/docs/gemma4.md#turbo). Check how well it follows instructions and remembers earlier turns. |
+
+Neither Gemma profile guarantees identical output to another implementation. In a [blinded AI review](metal/docs/gemma4-results.md#reading-the-conversations) of the 12 conversation pairs, the reviewer flagged 3 of 60 Standard replies and 9 of 60 Turbo replies.
+
 ## Get started
 
 Use the `main` branch or the source archive. Tested with text on an 80-core M5 Ultra with 256 GiB, macOS 27.0, Xcode 27.3 and Python 3.12.
 
-1. [Install the Metal Toolchain and build](metal/docs/build.md) with `--variant turbo` or `--variant exact`.
-2. [Download the model and send a request](metal/README.md#run-a-local-server). The official INT4 weights are distributed separately.
+- **Glimmer** — [Build with `glimmer.py`](metal/docs/build.md), then [download the official INT4 weights and send a request](metal/README.md#run-a-local-server).
+- **Gemma** — [Build with `gemma4.py`](metal/docs/gemma4.md#install), [prepare the model and Assistant](metal/docs/gemma4.md#acquire-and-prepare), then [chat](metal/docs/gemma4.md#chat) or [start the server](metal/docs/gemma4.md#serve).
 
-[Source layout](metal/docs/source-map.md) · [Reproduce the benchmarks](metal/docs/protocol.md) · [Verify outputs](metal/docs/recheck.md)
+[Source layout](metal/docs/source-map.md) · [Glimmer benchmarks](metal/docs/protocol.md) · [Glimmer checks](metal/docs/recheck.md) · [Gemma benchmarks and checks](metal/docs/gemma4-checks.md)
 
 © 2026 ASDF Inc. · [Apache-2.0](LICENSE) · [Notices](NOTICE.md) · [Model and third-party terms](metal/docs/distribution.md)

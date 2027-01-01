@@ -1,0 +1,39 @@
+// Compatibility with the transient initial-read tile. K has 32-wide
+// panels. Q is short and stays row-major. Both sides use the same
+// orthogonal 128-feature blocks before rounding to signed bytes.
+inline int stream_index(int row, int ch) {
+  int column = (ch >> 3) & 3;
+  int lane = ((row & 3) << 1) | ((row & 4) << 2) | (column & 1) | ((column & 2) << 2);
+  return ((row & ~31) * 128) + (ch >> 5) * 256 + (row & 16) * 8 + lane * 4 + ((ch >> 1) & 2) +
+         ((row >> 3) & 1);
+}
+
+kernel void g4_stream_plain(device const bfloat4 *input [[buffer(0)]], device uint *encoded [[buffer(1)]],
+                            device float *scales [[buffer(2)]], constant int *dims [[buffer(3)]],
+                            uint id [[thread_position_in_grid]], uint tid [[thread_index_in_simdgroup]]) {
+  int i = int(id) >> 5, pos = i % dims[0], h = i / dims[0], lane = tid;
+  int src = h * dims[1] + pos * dims[2] + 4 * lane;
+  float4 x[4];
+  bool bad = false;
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    x[j] = float4(input[src + j]);
+    bad |= any((as_type<uint4>(x[j]) & 0x7f800000u) == 0x7f800000u);
+  }
+
+  float top = 0.f;
+  UNROLL
+  for (int j = 0; j < 4; ++j)
+    top = max(top, abs_maximum(x[j]));
+  top = simd_max(top);
+  bad = simd_any(bad);
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    float4 a = precise::divide(x[j], float4(top > 0.f ? top : 1.f));
+    auto v = bad ? char4(0) : char4(clamp(rint(a * 127.f), -127.f, 127.f));
+    int out = (i * 128 + 4 * lane + j);
+    encoded[out] = as_type<uint>(v);
+  }
+  if (!lane)
+    scales[i] = bad ? as_type<float>(0x7fc00000u) : top / 127.f;
+}

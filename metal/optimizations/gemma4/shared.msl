@@ -1,0 +1,168 @@
+// The prompt and verifier share the same 64-column panel and affine metadata.
+// One SIMD group computes 16 rows by 32 output channels. The two halves are
+// adjacent projections, or Gate and Up for the same 16 output channels.
+// Each 64-input group has an independent scale and bias. Preserve the order
+// of both FP32 reductions, and round to BF16 before applying GeGLU.
+template <bool paired, int bits, int live>
+[[ kernel, max_total_threads_per_threadgroup(paired ? 256 : 128) ]] void
+shared_codes(device const bfloat4 *x [[buffer(0)]], device const uint2 *w [[buffer(1)]],
+             device const bfloat2 *fields [[buffer(2)]], device bfloat4 *out [[buffer(3)]],
+             constant int4 &dims [[buffer(4)]], uint block [[threadgroup_position_in_grid]],
+             uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  static_assert(bits == 4 || (!paired && (bits == 5 || bits == 6)));
+  static_assert(!live || (paired && (live == 8 || live == 12)));
+  constexpr int groups = paired ? 8 : 4;
+  constexpr int pitch = live ? 4 * live : 64;
+  constexpr auto desc =
+      matmul2d_descriptor(16, 32, 16, false, true, true, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> mm;
+  auto a = mm.template get_left_input_cooperative_tensor<bfloat, int8_t, float>();
+  auto b = mm.template get_right_input_cooperative_tensor<bfloat, int8_t, float>();
+  using Left = remove_addrspace_t<decltype(a)>;
+  using Right = remove_addrspace_t<decltype(b)>;
+  auto acc = mm.template get_destination_cooperative_tensor<Left, Right, float>();
+
+  const int n = live ? 21504 : dims.x;
+  const int count = live ? 84 : dims.y;
+  const int rows = live ? live : dims.z;
+  const int index = int(block) * 32;
+  const int row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+  const int part = (lane & 1) + ((lane >> 2) & 2);
+  const int group0 = (index / 64) * count;
+  const int tile = (index % 64) / 16;
+  const int left = int(sg);
+  device const uint *words = reinterpret_cast<device const uint *>(w);
+  uint2 next[2][2];
+  MixedTile<bits == 6 ? 6 : 5> compact;
+  if (left < count) {
+    if constexpr (bits != 4) {
+      compact.fetch(words, (group0 + left) * 2 + tile / 2, int(lane));
+    } else {
+      int off = (group0 + left) * 256 + tile * 32 + int(lane);
+      EXPAND
+      for (int j = 0; j < 2; ++j) {
+        next[j][0] = w[off + j * 128];
+        next[j][1] = w[off + j * 128 + 32];
+      }
+    }
+  }
+
+  float4 grouped[2][2] = {{float4(0), float4(0)}, {float4(0), float4(0)}};
+  using Params = vec<bfloat, 8>;
+  for (int g = left; g < count; g += groups) {
+    int base = (group0 + g) * 256 + tile * 32 + int(lane);
+    int param = (group0 + g) * 64 + index % 64 + part * 4;
+    Params current[2];
+    if constexpr (live != 0) {
+      EXPAND
+      for (int j = 0; j < 2; ++j)
+        current[j] = *reinterpret_cast<device const Params *>(fields + param + 16 * j);
+    }
+
+    float4 terms[2] = {float4(0), float4(0)};
+    EXPAND
+    for (int j = 0; j < 16; ++j)
+      acc[j] = 0.f;
+    EXPAND
+    for (int chunk = 0; chunk < 2; ++chunk) {
+      uint2 p[2];
+      uint4 wider[2];
+      if constexpr (bits != 4) {
+        wider[0] = compact.get(0, chunk);
+        wider[1] = compact.get(1, chunk);
+        if (chunk == 1 && g + groups < count)
+          compact.fetch(words, (group0 + g + groups) * 2 + tile / 2, int(lane));
+      } else {
+        p[0] = next[chunk][0];
+        p[1] = next[chunk][1];
+        if (g + groups < count) {
+          int pos = base + 128 * chunk + groups * 256;
+          next[chunk][0] = w[pos];
+          next[chunk][1] = w[pos + 32];
+        }
+      }
+      EXPAND
+      for (int f = 0; f < 2; ++f) {
+        // Repeat a legal load for inactive rows. They are never written out.
+        int at = (min(row, rows - 1) * count + g) * 16 + chunk * 8 + part * 2 + f;
+        bfloat4 lo = x[at], hi = row + 8 < rows ? x[at + 8 * count * 16] : bfloat4(0);
+        terms[0] += float4(lo);
+        terms[1] += float4(hi);
+        EXPAND
+        for (int j = 0; j < 4; ++j) {
+          a[j] = lo[j];
+          a[j + 4] = hi[j];
+        }
+        EXPAND
+        for (int j = 0; j < 4; ++j) {
+          uint code = bits != 4 ? wider[j / 2][2 * f + j % 2] : (p[j / 2][j % 2] >> (4 * f)) & 0x0f0f0f0fu;
+          auto quad = char4(as_type<uchar4>(code));
+          EXPAND
+          for (int i = 0; i < 4; ++i)
+            b[4 * j + i] = quad[i];
+        }
+        mm.run(a, b, acc);
+      }
+    }
+    float sum[2];
+    EXPAND
+    for (int j = 0; j < 2; ++j) {
+      float v = (terms[j].x + terms[j].y) + (terms[j].z + terms[j].w);
+      v += simd_shuffle_xor(v, 1);
+      sum[j] = v + simd_shuffle_xor(v, 8);
+    }
+    EXPAND
+    for (int j = 0; j < 2; ++j) {
+      Params z = live ? current[j] : *reinterpret_cast<device const Params *>(fields + param + 16 * j);
+      float4 sc(z[0], z[2], z[4], z[6]);
+      float4 offset(z[1], z[3], z[5], z[7]);
+      EXPAND
+      for (int h = 0; h < 2; ++h) {
+        int at = 8 * j + h * 4;
+        float4 val(acc[at], acc[at + 1], acc[at + 2], acc[at + 3]);
+        grouped[j][h] = fma(sc, val, fma(offset, float4(sum[h]), grouped[j][h]));
+      }
+    }
+  }
+
+  threadgroup float4 sums[groups][2][pitch];
+  EXPAND
+  for (int pair = 0; pair < 2; ++pair) {
+    EXPAND
+    for (int side = 0; side < 2; ++side) {
+      int r = row + 8 * side;
+      if (r < rows)
+        sums[sg][pair][r * 4 + part] = grouped[pair][side];
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  int tid = int(sg) * 32 + lane;
+  if (tid >= (paired ? 64 : 128) || tid % 64 >= rows * 4)
+    return;
+  float4 sum = sums[0][tid / 64][tid % 64];
+  EXPAND
+  for (int i = 1; i < groups; ++i)
+    sum += sums[i][tid / 64][tid % 64];
+  bfloat4 result = bfloat4(sum);
+  if constexpr (paired) {
+    float4 other = sums[0][1][tid];
+    EXPAND
+    for (int i = 1; i < groups; ++i)
+      other += sums[i][1][tid];
+    result = activate(result, bfloat4(other));
+  }
+  int dst = (tid % 64 / 4) * (n / 4) + index / (paired ? 8 : 4) + (tid / 64) * 4 + tid % 4;
+  out[dst] = result;
+}
+
+#define GEMMA_RHS(name, pair, bits, rows)                                                                    \
+  template [[host_name(name)]] kernel void shared_codes<pair, bits, rows>(                                   \
+      device const bfloat4 *, device const uint2 *, device const bfloat2 *, device bfloat4 *,                \
+      constant int4 &, uint, uint, uint);
+GEMMA_RHS("g4_rhs_0404", false, 4, 0)
+GEMMA_RHS("g4_rhs_0504", false, 5, 0)
+GEMMA_RHS("g4_rhs_0604", false, 6, 0)
+GEMMA_RHS("g4_rhs_0418", true, 4, 0)
+GEMMA_RHS("g4_width_43_8_1", true, 4, 8)
+GEMMA_RHS("g4_width_43_12_1", true, 4, 12)
+#undef GEMMA_RHS

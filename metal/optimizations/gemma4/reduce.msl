@@ -1,0 +1,307 @@
+// Four 8-head queries and eight feature groups. Retain the producer's
+// own score vector in registers. Seven other partials per point leave
+// enough threadgroup storage for P and for the normalization factors.
+//
+// In the first variant four SIMD groups perform softmax, one per
+// position. In the second each group owns four query heads and the
+// high half of a SIMD group exchanges scores with its low half.
+// Neither path reads speculative keys without the ordinary tree mask.
+template <bool frozen>
+inline B section(device const bfloat *data, int c, int base, int row, int pitch, int d, int f, int t,
+                 int lane, int end) {
+  if constexpr (frozen)
+    return frozen_pair(data - c, base, d * 4 + f, t, lane);
+  return read_pair<true>(data + 16 * f, base + row + 16 * t, pitch, end);
+}
+
+template <bool distribute, bool skip, int reuse = 0, int pack = 4, typename Exchange = float4,
+          bool frozen = false, int wide = 0, bool integer = false, typename Partial = float, int bits = 0>
+inline void reduce_four(device const bfloat *q, device const bfloat *k, device const bfloat *v,
+                        device Partial *partial, device float2 *stats, constant Attention &p, uint3 tile,
+                        uint simd, uint lane, threadgroup Exchange (*scores)[2 * pack][32],
+                        threadgroup bfloat4 (*prob)[32], threadgroup float *factors, int origin, int kh,
+                        int vh, device const bfloat *norm_weight = nullptr,
+                        device const uint4 *code = nullptr, device const float *gain = nullptr,
+                        int stride = 0, device const float *vs = nullptr) {
+  // Low two bits identify stored planes. Bit 2 restores BF16 before
+  // the MMA. Otherwise defer one row scale until after the dot product.
+  constexpr bool bk = bits & 1, bv = bits & 2, restore = bits & 4;
+  static_assert(!bits || (distribute && !reuse && !wide && !frozen && !integer));
+  static_assert(pack == 4 || (pack == 6 && !distribute && !reuse));
+  static_assert(!reuse || (!frozen && !wide));
+  constexpr int pairs = pack / 2;
+  int fst = int(tile.z) * pack;
+  if (!bits && ((int(tile.x) + 1) * p.step > p.length - p.rows || fst + 2 >= p.rows)) {
+    // Each two-row fallback has the original ancestor test. Even when
+    // exchanging half vectors the caller reserves 16 KiB for this scratch.
+    auto slots = reinterpret_cast<threadgroup float4(*)[4][32]>(scores);
+    uint3 small = uint3(tile.xy, tile.z * pairs);
+    if ((int(tile.x) + 1) * p.step <= p.length - p.rows) {
+      grouped_block<512, false, false, true, false, 8, false, frozen>(q, k, v, partial, stats, p, small, simd,
+                                                                      lane, slots, origin, kh, vh);
+      return;
+    }
+    UNROLL
+    for (int i = 0; i < pairs; ++i) {
+      if (fst + 2 * i >= p.rows)
+        break;
+      if (i)
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+      grouped_block<512, false, true, false, false, 8>(q, k, v, partial, stats, p, small, simd, lane, slots,
+                                                       origin, kh, vh);
+      small.z++;
+    }
+    return;
+  }
+  int d = int(simd), row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+  int col = (lane & 1) * 4 + (lane & 8), c = d * 64 + col;
+  int head = tile.y, h = head * 8 + row;
+  int begin = int(tile.x) * p.step - origin, end = begin + p.step;
+  if constexpr (bk) {
+    k += head * (kh / 2);
+    gain += head * stride;
+  } else
+    k += head * kh + c;
+  if constexpr (bv) {
+    v += head * (vh / 2);
+    vs += head * stride;
+  } else
+    v += head * vh + c;
+  B query[pairs][4];
+  F acc[pairs][4];
+  UNROLL
+  for (int u = 0; u < pairs; ++u) {
+    UNROLL
+    for (int f = 0; f < 4; ++f) {
+      acc[u][f] = F(0);
+      UNROLL
+      for (int r = 0; r < 2; ++r) {
+        int pos = min(fst + u * 2 + r, p.rows - 1);
+        auto a = *reinterpret_cast<device const bfloat4 *>(q + h * p.qh + pos * p.qt + c + 16 * f);
+        UNROLL
+        for (int j = 0; j < 4; ++j)
+          query[u][f][r * 4 + j] = a[j];
+      }
+    }
+  }
+  uint4 encoded[pairs][2];
+  float2 q_gain[pairs];
+  if constexpr (integer) {
+    static_assert(!reuse && !frozen);
+    UNROLL
+    for (int u = 0; u < pairs; ++u)
+      q_gain[u] = score_query(query[u], encoded[u]);
+  }
+  const bool derive = reuse && (d & 3) != 0;
+  // Only unrotated global channels. Moving the scale to Q changes
+  // the BF16 rounding site. Every committed value and position stays.
+  constexpr bool keep_v = reuse == 2 || reuse == 4;
+  F norm[4];
+  if constexpr (reuse) {
+    UNROLL
+    for (int f = 0; f < 4; ++f) {
+      float4 z = float4(*reinterpret_cast<device const bfloat4 *>(norm_weight + c + f * 16));
+      norm[f] = F(z, z);
+      if constexpr (reuse >= 3) {
+        if (derive) {
+          UNROLL
+          for (int u = 0; u < pairs; ++u)
+            query[u][f] = B(F(query[u][f]) * norm[f]);
+        }
+      }
+    }
+  }
+  float peak = -1.e30f, mass = 0.f;
+  int owned = d % pack;
+  int read_lane = distribute ? int(lane & 15) + (d & 4) * 4 : int(lane);
+  int read_row = distribute ? (row & 3) + (d & 4) : row;
+  for (int base = begin; base < end; base += 32) {
+    B stored[4][2];
+    F local_score[pairs][2] = {};
+    if constexpr (integer) {
+      auto words = code + (head * stride + base) * 32 + d * 128 + int(lane);
+      auto scales = reinterpret_cast<device const float4 *>(gain + (head * 8 + d) * stride + base);
+      UNROLL
+      for (int u = 0; u < pairs; ++u)
+        int_score<1>(encoded + u, q_gain + u, words, scales, col, local_score + u);
+    } else {
+      UNROLL
+      for (int f = 0; f < 4; f += ((wide & 1) ? 2 : 1)) {
+        B lo, hi;
+        if constexpr (keep_v) {
+          stored[f][0] = read_pair<true>(v + 16 * f, base + row, p.vt, end);
+          stored[f][1] = read_pair<true>(v + 16 * f, base + 16 + row, p.vt, end);
+        }
+        if (derive) {
+          lo = keep_v ? stored[f][0] : read_pair<true>(v + 16 * f, base + row, p.vt, end);
+          hi = keep_v ? stored[f][1] : read_pair<true>(v + 16 * f, base + 16 + row, p.vt, end);
+          if constexpr (reuse < 3) {
+            lo = B(F(lo) * norm[f]);
+            hi = B(F(hi) * norm[f]);
+          }
+        } else if constexpr (bk) {
+          lo = kv8_fragment<restore>(k, gain, base, row, d * 4 + f, 0, lane);
+          hi = kv8_fragment<restore>(k, gain, base, row, d * 4 + f, 1, lane);
+        } else {
+          lo = section<frozen>(k, c, base, row, p.kt, d, f, 0, lane, end);
+          hi = section<frozen>(k, c, base, row, p.kt, d, f, 1, lane, end);
+        }
+        if constexpr (wide & 1) {
+          B a = section<frozen>(k, c, base, row, p.kt, d, f + 1, 0, lane, end);
+          B b = section<frozen>(k, c, base, row, p.kt, d, f + 1, 1, lane, end);
+          UNROLL
+          for (int u = 0; u < pairs; ++u)
+            product32<true>(query[u][f], query[u][f + 1], lo, hi, a, b, local_score[u][0], local_score[u][1]);
+        } else {
+          UNROLL
+          for (int u = 0; u < pairs; ++u)
+            product<true>(query[u][f], lo, hi, local_score[u][0], local_score[u][1]);
+        }
+      }
+    }
+    float4 own[2] = {float4(0), float4(0)};
+    UNROLL
+    for (int r = 0; r < pack; ++r) {
+      // Map the owner to itself. Group 7 fills its otherwise unused slot.
+      int owner = distribute ? r + (row & 4) : r;
+      int slot = d == 7 ? owner : d;
+      UNROLL
+      for (int t = 0; t < 2; ++t) {
+        int j = (r & 1) * 4;
+        F z = local_score[r / 2][t];
+        float4 a(z[j], z[j + 1], z[j + 2], z[j + 3]);
+        if (d == owner)
+          own[t] = a;
+        else
+          scores[slot][2 * r + t][lane] = Exchange(a);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (distribute || d < pack) {
+      constexpr int pieces = distribute ? 1 : 2;
+      float4 tmp[pieces];
+      float high = peak;
+      UNROLL
+      for (int i = 0; i < pieces; ++i) {
+        int part = distribute ? int(lane >> 4) : i;
+        int at = 2 * owned + part;
+        float4 self;
+        if constexpr (distribute) {
+          // Bring each half's vector from the active four heads.
+          float4 a = simd_shuffle(own[0], ushort(read_lane));
+          float4 b = simd_shuffle(own[1], ushort(read_lane));
+          self = part ? b : a;
+        } else
+          self = own[i];
+        float4 total[8];
+        UNROLL
+        for (int j = 0; j < 8; ++j) {
+          int slot = j == 7 ? min(d, 6) : j;
+          total[j] = j == d ? self : float4(scores[slot][at][read_lane]);
+        }
+        float4 a = total[0] + total[1];
+        a += total[2] + total[3];
+        float4 b = total[4] + total[5];
+        b += total[6] + total[7];
+        float4 z = (a + b) * 1.44269504089f;
+        if constexpr (bk && !restore)
+          z *= *reinterpret_cast<device const float4 *>(gain + base + 16 * part + col);
+        high = max(high, max(max(z.x, z.y), max(z.z, z.w)));
+        tmp[i] = z;
+      }
+      high = row_peak(high);
+      if constexpr (distribute)
+        high = max(high, simd_shuffle_xor(high, 16));
+      float factor = fast::exp2(peak - high);
+      peak = high;
+      float sum = 0.f;
+      UNROLL
+      for (int t = 0; t < pieces; ++t) {
+        int part = distribute ? int(lane >> 4) : t;
+        float4 e = fast::exp2(tmp[t] - high);
+        float4 weighted = e;
+        if constexpr (bv && !restore)
+          weighted *= *reinterpret_cast<device const float4 *>(vs + base + 16 * part + col);
+        prob[2 * owned + part][read_lane] = bfloat4(weighted);
+        UNROLL
+        for (int j = 0; j < 4; ++j)
+          sum += e[j];
+        if constexpr (distribute) {
+          float4 other = simd_shuffle_xor(e, 16);
+          UNROLL
+          for (int j = 0; j < 4; ++j)
+            sum += other[j];
+        }
+      }
+      mass = mass * factor + sum;
+      if (!col && (!distribute || lane < 16))
+        factors[owned * 8 + read_row] = factor;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    B post[pairs][2];
+    UNROLL
+    for (int u = 0; u < pairs; ++u) {
+      UNROLL
+      for (int t = 0; t < 2; ++t) {
+        bfloat4 a = prob[u * 4 + t][lane], b = prob[u * 4 + t + 2][lane];
+        post[u][t] = B(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
+      }
+      float2 scale(factors[u * 16 + row], factors[u * 16 + row + 8]);
+      if (!skip || simd_any(any(scale != 1.f))) {
+        UNROLL
+        for (int f = 0; f < 4; ++f) {
+          UNROLL
+          for (int j = 0; j < 8; ++j)
+            acc[u][f][j] *= scale[j / 4];
+        }
+      }
+    }
+    UNROLL
+    for (int f = 0; f < 4; f += 2) {
+      if constexpr (wide & 2) {
+        B a = section<frozen>(v, c, base, row, p.vt, d, f, 0, lane, end);
+        B b = section<frozen>(v, c, base, row, p.vt, d, f + 1, 0, lane, end);
+        B x = section<frozen>(v, c, base, row, p.vt, d, f, 1, lane, end);
+        B y = section<frozen>(v, c, base, row, p.vt, d, f + 1, 1, lane, end);
+        UNROLL
+        for (int u = 0; u < pairs; ++u)
+          product32(post[u][0], post[u][1], a, b, x, y, acc[u][f], acc[u][f + 1]);
+      } else {
+        UNROLL
+        for (int t = 0; t < 2; ++t) {
+          B a, b;
+          if constexpr (bv) {
+            a = kv8_fragment<restore>(v, vs, base, row, d * 4 + f, t, lane);
+            b = kv8_fragment<restore>(v, vs, base, row, d * 4 + f + 1, t, lane);
+          } else {
+            a = keep_v ? stored[f][t] : section<frozen>(v, c, base, row, p.vt, d, f, t, lane, end);
+            b = keep_v ? stored[f + 1][t] : section<frozen>(v, c, base, row, p.vt, d, f + 1, t, lane, end);
+          }
+          UNROLL
+          for (int u = 0; u < pairs; ++u)
+            product<false>(post[u][t], a, b, acc[u][f], acc[u][f + 1]);
+        }
+      }
+    }
+  }
+  int pos = fst + owned;
+  if ((distribute || d < pack) && pos < p.rows) {
+    float total = row_sum(mass);
+    if (!col && (!distribute || lane < 16))
+      stats[(int(tile.x) * p.rows + pos) * 32 + head * 8 + read_row] = float2(peak, total);
+  }
+  UNROLL
+  for (int r = 0; r < pack; ++r) {
+    if (fst + r >= p.rows)
+      continue;
+    int index = ((int(tile.x) * p.rows + fst + r) * 32 + h) * 512 + c;
+    int j = (r & 1) * 4;
+    UNROLL
+    for (int f = 0; f < 4; ++f) {
+      F z = acc[r / 2][f];
+      using Store = vec<Partial, 4>;
+      *reinterpret_cast<device Store *>(partial + index + 16 * f) =
+          Store(float4(z[j], z[j + 1], z[j + 2], z[j + 3]));
+    }
+  }
+}

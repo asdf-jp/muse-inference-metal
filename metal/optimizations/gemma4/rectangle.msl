@@ -1,0 +1,304 @@
+// A 32 by 32 output tile uses each unpacked W4 or byte weight in two
+// different 16-row multiplies. Two neighboring SIMD groups cover 64
+// columns, so the packed code plane and scales match group_register.
+template <bool nibble, bool swap, bool paired, int flow, int pin>
+[[ kernel, max_total_threads_per_threadgroup(flow == 1 ? 256 : 128) ]] void
+rectangles(device const uint2 *x [[buffer(0)]], device const float *xs [[buffer(1)]],
+           device bfloat *means [[buffer(2)]], device const uint *codes [[buffer(3)]],
+           device const bfloat4 *ws [[buffer(4)]], device bfloat *bias [[buffer(5)]],
+           device bfloat *scales [[maybe_unused]] [[buffer(6)]], device bfloat4 *output [[buffer(7)]],
+           constant int4 &shape [[buffer(8)]], uint2 block [[threadgroup_position_in_grid]],
+           uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+
+  constexpr int rows = 2;
+
+  constexpr int origin = 0;
+
+  constexpr auto desc =
+      matmul2d_descriptor(16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  auto l = op.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  auto r = op.template get_right_input_cooperative_tensor<int8_t, int8_t, int>();
+  using Left = remove_addrspace_t<decltype(l)>;
+  using Right = remove_addrspace_t<decltype(r)>;
+  auto dot = op.template get_destination_cooperative_tensor<Left, Right, int>();
+  auto other = op.template get_destination_cooperative_tensor<Left, Right, int>();
+
+  static_assert(!pin || (flow == int(paired) && (swap == paired)));
+
+  constexpr int depth = paired ? 5376 : 21504;
+  int m = (pin) ? 2560 : shape.x;
+  int n = (pin ? (paired ? 43008 : 5376) : shape.y);
+  int k = pin ? depth : shape.z, groups = k / 64;
+  constexpr bool sliced = flow < 0;
+  int pieces = sliced ? shape.w : 1;
+  int vertical = swap ? block.x : block.y;
+  int piece = sliced ? vertical % pieces : 0;
+  int lower = sliced ? 4 * ((groups / 4) * piece / pieces) : 0;
+  int upper = sliced ? 4 * ((groups / 4) * (piece + 1) / pieces) : groups;
+  int base = (2 * (vertical / pieces) + int((simd % 2))) * (16 * rows);
+  int tile = int(swap ? block.y : block.x) * 64;
+  int part = int((simd / 2));
+
+  if constexpr (flow == 1) {
+    int order = pin ? 8 : shape.w, y = swap ? block.x : block.y, x = swap ? block.y : block.x;
+    int vertical = order == 3 ? 1 : (order == 4 || order == 6 ? 4 : 2);
+    int horizontal = order == 5 ? 4 : order == 6 ? 1 : 2;
+    if (order >= 7) {
+      int size = order == 7 ? 4 : order == 8 ? 8 : 16, height = (m + 63) / 64;
+      int z = y * (n / 64) + x;
+      int top = z / (size * (n / 64)) * size;
+      int local = z - top * (n / 64);
+      int h = min(size, height - top);
+      y = top + local % h;
+      x = local / h;
+    }
+    int p = x * horizontal + int(simd) / vertical;
+    base = (y * vertical + int(simd) % vertical) * 32;
+    tile = p / 2 * 64;
+    part = p % 2;
+  }
+  int left = tile + part * 32;
+  if constexpr (!pin) {
+    if (base >= m || left >= n)
+      return;
+  }
+  int col = (lane & 1) * 4 + (lane & 8);
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4);
+
+  using Pack = conditional_t<nibble, uint2, uint4>;
+  constexpr int count_b = 256;
+  constexpr int pitch_b = count_b;
+  int unit = (tile / 64);
+  int first = unit * groups * pitch_b + int(lane) + 64 * part;
+
+  auto source = reinterpret_cast<device const Pack *>(codes) + (first);
+  float4 y[rows][2][2];
+  EXPAND
+  for (int t = 0; t < rows; ++t) {
+    EXPAND
+    for (int h = 0; h < 2; ++h)
+      y[t][h][0] = y[t][h][1] = float4(0);
+  }
+
+  constexpr bool wide = pin >= 3;
+  constexpr int length_hint = (!paired && pin == 4 ? depth / 64 : int(dynamic_extent));
+  constexpr auto delta = matmul2d_descriptor(wide ? 32 : 16, 32, length_hint, false, true, false,
+                                             matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<delta, execution_simdgroup> add;
+  using Size = dextents<int, 2>;
+  using T = tensor<device bfloat, Size, tensor_inline>;
+  auto z = add.template get_destination_cooperative_tensor<T, T, float>();
+
+  // Two 32-lane products consume the same right-hand tile. Dequantize
+  // once per affine group, then add the BF16 bias correction below.
+  for (int g = lower; g < upper; ++g) {
+    float gain[rows][2];
+    {
+      EXPAND
+      for (int t = 0; t < rows; ++t) {
+        int pos = min(base + 16 * t, m - 16);
+        {
+          int addr = (pos / 16 * groups + g) * 16 + row * 2;
+          gain[t][0] = xs[addr];
+          gain[t][1] = xs[addr + 1];
+        }
+      }
+    }
+    EXPAND
+    for (int i = 0; i < (16); ++i) {
+      dot[i] = origin;
+      other[i] = origin;
+    }
+
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      EXPAND
+      for (int q = 0; q < 2; ++q) {
+        Pack p;
+        p = (source[g * pitch_b + h * (count_b / 2) + q * 32]);
+
+        EXPAND
+        for (int j = 0; j < 2; ++j) {
+          EXPAND
+          for (int side = 0; side < 2; ++side) {
+            uint raw = nibble ? (((p[side] >> (4 * j)) & 0x0f0f0f0fu)) : p[2 * j + side];
+            char4 a = as_type<char4>(raw);
+            EXPAND
+            for (int a0 = 0; a0 < 4; ++a0)
+              r[j * 16 + q * 8 + side * 4 + a0] = a[a0];
+          }
+        }
+      }
+
+      EXPAND
+      for (int t = 0; t < rows; ++t) {
+        int pos = min(base + 16 * t, m - 16);
+        {
+          int p = (pos / 16 * groups + g) * (64);
+          uint4 word = reinterpret_cast<device const uint4 *>(x)[p + h * 32 + lane];
+          EXPAND
+          for (int u = 0; u < 4; ++u) {
+            char4 a = as_type<char4>(word[u]);
+            EXPAND
+            for (int j = 0; j < 4; ++j)
+              l[u * 4 + j] = a[j];
+          }
+        }
+        if (!t)
+          op.run(l, r, dot);
+        else
+          op.run(l, r, other);
+      }
+    }
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      float4 sc;
+      sc = float4(ws[(tile * groups + 64 * g + part * 32 + col) / 4 + 4 * h]);
+      EXPAND
+      for (int t = 0; t < rows; ++t) {
+        EXPAND
+        for (int side = 0; side < 2; ++side) {
+          int i = h * 8 + 4 * side;
+          int4 value = (t) ? int4(other[i], other[i + 1], other[i + 2], other[i + 3])
+                           : int4(dot[i], dot[i + 1], dot[i + 2], dot[i + 3]);
+
+          float4 a = float4(value);
+
+          {
+            y[t][h][side] = fma(a, sc * gain[t][side], y[t][h][side]);
+          }
+        }
+      }
+    }
+  }
+  int correction = flow == -2 ? lower : 0;
+
+  int pitch_bf = groups;
+  int length = flow == -2 ? upper - lower : pitch_bf;
+  int start = (left * pitch_bf + correction);
+  T b(bias + start, Size(length, 32), array<int, 2>{1, (pitch_bf)});
+  if constexpr (wide) {
+    T mean(means + base * pitch_bf, Size(length, 32), array<int, 2>{1, pitch_bf});
+    EXPAND
+    for (int i = 0; i < 32; ++i)
+      z[i] = 0.f;
+    add.run(mean, b, z);
+  }
+  EXPAND
+  for (int t = 0; t < rows; ++t) {
+    if (!pin && base + 16 * t >= m)
+      break;
+    if constexpr (!wide) {
+      EXPAND
+      for (int i = 0; i < 16; ++i)
+        z[i] = 0.f;
+      T mean(means + (base + 16 * t) * groups + correction, Size(length, 16), array<int, 2>{1, groups});
+      add.run(mean, b, z);
+    }
+    EXPAND
+    for (int j = 0; j < 2; ++j) {
+      EXPAND
+      for (int side = 0; side < 2; ++side) {
+        int i = (wide ? 16 * t : 0) + 8 * j + 4 * side;
+        float4 a(z[i], z[i + 1], z[i + 2], z[i + 3]);
+        int out = ((base + 16 * t + row + 8 * side) * n + left + col) / 4 + 4 * j;
+        if constexpr (sliced) {
+          auto partial = reinterpret_cast<device float4 *>(output);
+          partial[piece * m * (n / 4) + out] = fma(64.f, a, y[t][j][side]);
+        } else if constexpr (paired) {
+          if (j == 0) {
+            float4 other(z[i + 8], z[i + 9], z[i + 10], z[i + 11]);
+            bfloat4 gate = bfloat4(fma(64.f, a, y[t][0][side]));
+            bfloat4 up = bfloat4(fma(64.f, other, y[t][1][side]));
+            output[((base + 16 * t + row + 8 * side) * (n / 2) + left / 2 + col) / 4] = activate(gate, up);
+          }
+        } else {
+          output[out] = bfloat4(fma(64.f, a, y[t][j][side]));
+        }
+      }
+    }
+  }
+}
+
+template [[host_name("g4_fixed_ffn_107_3")]] kernel void
+rectangles<false, false, false, 0, 3>(device const uint2 *, device const float *, device bfloat *,
+                                      device const uint *, device const bfloat4 *, device bfloat *,
+                                      device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_fixed_ffn_111_3")]] kernel void
+rectangles<true, false, false, 0, 3>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_fixed_ffn_111_4")]] kernel void
+rectangles<true, false, false, 0, 4>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_fixed_ffn_112_3")]] kernel void
+rectangles<true, true, true, 1, 3>(device const uint2 *, device const float *, device bfloat *,
+                                   device const uint *, device const bfloat4 *, device bfloat *,
+                                   device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_107")]] kernel void
+rectangles<false, false, false, 0, 0>(device const uint2 *, device const float *, device bfloat *,
+                                      device const uint *, device const bfloat4 *, device bfloat *,
+                                      device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_108")]] kernel void
+rectangles<false, true, false, 0, 0>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_111")]] kernel void
+rectangles<true, false, false, 0, 0>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_112")]] kernel void
+rectangles<true, true, false, 0, 0>(device const uint2 *, device const float *, device bfloat *,
+                                    device const uint *, device const bfloat4 *, device bfloat *,
+                                    device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_divide_107")]] kernel void rectangles<false, false, false, (-2), 0>(
+    device const uint2 *, device const float *, device bfloat *, device const uint *, device const bfloat4 *,
+    device bfloat *, device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_divide_111")]] kernel void rectangles<true, false, false, (-2), 0>(
+    device const uint2 *, device const float *, device bfloat *, device const uint *, device const bfloat4 *,
+    device bfloat *, device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_flow1_107")]] kernel void
+rectangles<false, false, false, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                      device const uint *, device const bfloat4 *, device bfloat *,
+                                      device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_flow1_108")]] kernel void
+rectangles<false, true, false, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_flow1_111")]] kernel void
+rectangles<true, false, false, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                     device const uint *, device const bfloat4 *, device bfloat *,
+                                     device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_flow1_112")]] kernel void
+rectangles<true, true, false, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                    device const uint *, device const bfloat4 *, device bfloat *,
+                                    device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_pair_111")]] kernel void
+rectangles<true, false, true, 0, 0>(device const uint2 *, device const float *, device bfloat *,
+                                    device const uint *, device const bfloat4 *, device bfloat *,
+                                    device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_pair_flow1_111")]] kernel void
+rectangles<true, false, true, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                    device const uint *, device const bfloat4 *, device bfloat *,
+                                    device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+template [[host_name("g4_prompt_pair_flow1_112")]] kernel void
+rectangles<true, true, true, 1, 0>(device const uint2 *, device const float *, device bfloat *,
+                                   device const uint *, device const bfloat4 *, device bfloat *,
+                                   device bfloat *, device bfloat4 *, constant int4 &, uint2, uint, uint);
+
+kernel void g4_read_combine(device const float4 *parts [[buffer(0)]], device bfloat4 *dst [[buffer(1)]],
+                            constant int4 &shape [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+  if (id >= uint(shape.x))
+    return;
+  int col = shape.w ? int(id / 4) * 8 + int(id % 4) : int(id);
+  float4 a = parts[col];
+  float4 b = shape.w ? parts[col + 4] : float4(0);
+  for (int j = 1; j < shape.z; ++j) {
+    a += parts[col + j * shape.y];
+    if (shape.w)
+      b += parts[col + 4 + j * shape.y];
+  }
+  dst[id] = shape.w ? activate(bfloat4(a), bfloat4(b)) : bfloat4(a);
+}

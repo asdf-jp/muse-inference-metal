@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="468" viewBox="0 0 1000 468" role="img" aria-labelledby="title desc">
+<title id="title">Japanese chat throughput</title><desc id="desc">Gemma 4 31B IT. Prefill and decode in tokens per second, respectively. IT 32K Standard 2,855 and 92.84. IT 32K Turbo 2,893 and 97.40. oQ4e 16K Standard 3,059 and 94.85. oQ4e 16K Turbo 3,115 and 98.01. oQ4e 32K Standard 2,814 and 91.80. oQ4e 32K Turbo 2,854 and 97.07.</desc>
+<rect width="1000" height="468" rx="18" fill="#0c1a2c"/>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#f5f9ff">
+<text x="36" y="47" font-size="33" font-weight="700" fill="#ffffff" text-anchor="start">Japanese chat throughput</text>
+<text x="962" y="45" font-size="20" font-weight="400" fill="#b6c8dc" text-anchor="end">Gemma 4 31B IT   ·   M5 Ultra (80 GPU cores)</text>
+<text x="36" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Target</text>
+<text x="142" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Profile</text>
+<path d="M36 117H964" stroke="#324961"/>
+<text x="36" y="157" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">IT</text>
+<text x="36" y="188" font-size="21" font-weight="400" fill="#b6c8dc" text-anchor="start">32K</text>
+<text x="142" y="155" font-size="22" font-weight="600" fill="#73b8ff" text-anchor="start">Standard</text>
+<text x="142" y="191" font-size="22" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<path d="M36 216H964" stroke="#324961"/>
+<text x="36" y="256" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">oQ4e</text>
+<text x="36" y="287" font-size="21" font-weight="400" fill="#b6c8dc" text-anchor="start">16K</text>
+<text x="142" y="254" font-size="22" font-weight="600" fill="#73b8ff" text-anchor="start">Standard</text>
+<text x="142" y="290" font-size="22" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<path d="M36 315H964" stroke="#324961"/>
+<text x="36" y="355" font-size="25" font-weight="700" fill="#ffffff" text-anchor="start">oQ4e</text>
+<text x="36" y="386" font-size="21" font-weight="400" fill="#b6c8dc" text-anchor="start">32K</text>
+<text x="142" y="353" font-size="22" font-weight="600" fill="#73b8ff" text-anchor="start">Standard</text>
+<text x="142" y="389" font-size="22" font-weight="600" fill="#50e3bb" text-anchor="start">Turbo</text>
+<text x="302" y="99" font-size="24" font-weight="700" fill="#ffffff" text-anchor="start">Prefill</text>
+<text x="609" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<rect x="302" y="138" width="200.76" height="18" rx="4" fill="#73b8ff"/>
+<text x="609" y="155" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">2,855</text>
+<rect x="302" y="174" width="203.39" height="18" rx="4" fill="#50e3bb"/>
+<text x="609" y="191" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">2,893</text>
+<rect x="302" y="237" width="215.11" height="18" rx="4" fill="#73b8ff"/>
+<text x="609" y="254" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">3,059</text>
+<rect x="302" y="273" width="219.00" height="18" rx="4" fill="#50e3bb"/>
+<text x="609" y="290" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">3,115</text>
+<rect x="302" y="336" width="197.87" height="18" rx="4" fill="#73b8ff"/>
+<text x="609" y="353" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">2,814</text>
+<rect x="302" y="372" width="200.70" height="18" rx="4" fill="#50e3bb"/>
+<text x="609" y="389" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">2,854</text>
+<text x="654" y="99" font-size="24" font-weight="700" fill="#ffffff" text-anchor="start">Decode</text>
+<text x="961" y="99" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">tok/s  ↑</text>
+<rect x="654" y="138" width="207.43" height="18" rx="4" fill="#73b8ff"/>
+<text x="961" y="155" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">92.84</text>
+<rect x="654" y="174" width="217.63" height="18" rx="4" fill="#50e3bb"/>
+<text x="961" y="191" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">97.40</text>
+<rect x="654" y="237" width="211.94" height="18" rx="4" fill="#73b8ff"/>
+<text x="961" y="254" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">94.85</text>
+<rect x="654" y="273" width="219.00" height="18" rx="4" fill="#50e3bb"/>
+<text x="961" y="290" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">98.01</text>
+<rect x="654" y="336" width="205.11" height="18" rx="4" fill="#73b8ff"/>
+<text x="961" y="353" font-size="23" font-weight="700" fill="#73b8ff" text-anchor="end">91.80</text>
+<rect x="654" y="372" width="216.90" height="18" rx="4" fill="#50e3bb"/>
+<text x="961" y="389" font-size="23" font-weight="700" fill="#50e3bb" text-anchor="end">97.07</text>
+<path d="M36 414H964" stroke="#324961"/>
+<text x="36" y="448" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Two roles × 5 turns × 2 passes. Turbo uses an Assistant calibrated on the target shown.</text>
+</g>
+</svg>

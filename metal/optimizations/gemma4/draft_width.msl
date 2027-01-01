@@ -1,0 +1,30 @@
+// For the Assistant the two norms have only eight SIMD subtotals.
+inline float draft_rms(bfloat4 v, threadgroup float *scratch, uint lane, uint sg) {
+  float subtotal = simd_sum(squared(0.f, v));
+  if (!lane)
+    scratch[sg] = subtotal;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float total = simd_sum(lane < 8 ? scratch[lane] : 0.f);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  return precise::rsqrt(total * (1.f / 1024) + 1.e-6f);
+}
+
+kernel void
+g4_draft_bridge(device const bfloat4 *x [[buffer(0)]], device const bfloat4 *y [[buffer(1)]],
+                device const bfloat4 *after [[buffer(2)]], device const bfloat4 *before [[buffer(3)]],
+                device const bfloat *factor [[buffer(4)]], device bfloat4 *state [[buffer(5)]],
+                device bfloat4 *next [[buffer(6)]], constant int &apply [[buffer(7)]],
+                uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]],
+                uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float scratch[8];
+  uint i = row * 256 + t;
+  bfloat4 v = y[i];
+  float r = draft_rms(v, scratch, lane, sg);
+  bfloat4 delta = bfloat4(float4(after[t]) * float4(bfloat4(float4(v) * r)));
+  bfloat4 sum = bfloat4(float4(x[i]) + float4(delta));
+  if (apply)
+    sum = bfloat4(float4(sum) * float(factor[0]));
+  state[i] = sum;
+  float s = draft_rms(sum, scratch, lane, sg);
+  next[i] = before[t] * bfloat4(float4(sum) * s);
+}

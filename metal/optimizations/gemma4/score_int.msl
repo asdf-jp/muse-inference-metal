@@ -1,0 +1,85 @@
+// Temporary integer QK for complete prefix partitions only. Both
+// original BF16 planes remain live. Never store speculative rows in
+// this derived integer input or use it as a source for the draft.
+inline float usable_scale(float peak) { return !isfinite(peak) ? NAN : peak > 0.f ? peak / 127.f : 1.f; }
+
+inline uint signed_row(float4 x, float gain) {
+  // Bad scales propagate through the dot product, never through a cast.
+  if (!isfinite(gain))
+    return 0;
+  return as_type<uint>(char4(clamp(rint(x / gain), -127.f, 127.f)));
+}
+
+inline float abs_maximum(float4 x) {
+  auto a = abs(x);
+  return all(isfinite(x)) ? max(max(a.x, a.y), max(a.z, a.w)) : INFINITY;
+}
+
+inline float2 score_query(thread const B *vectors, thread uint4 *packed) {
+  float2 gain(0.f);
+  UNROLL
+  for (int j = 0; j < 2; ++j) {
+    float t = 0.f;
+    UNROLL
+    for (int i = 0; i < 4; ++i) {
+      auto x = vectors[i];
+      int r = j * 4;
+      t = max(t, abs_maximum(float4(x[r], x[r + 1], x[r + 2], x[r + 3])));
+    }
+    t = max(t, simd_shuffle_xor(t, 1));
+    t = max(t, simd_shuffle_xor(t, 8));
+    gain[j] = usable_scale(t);
+    UNROLL
+    for (int i = 0; i < 4; ++i) {
+      auto x = vectors[i];
+      int r = j * 4;
+      float4 a(x[r], x[r + 1], x[r + 2], x[r + 3]);
+      packed[i / 2][(i % 2) * 2 + j] = signed_row(a, gain[j]);
+    }
+  }
+  return gain;
+}
+
+template <int pairs>
+inline void int_score(thread uint4 (*q)[2], thread float2 *gain, device const uint4 *k,
+                      device const float4 *scale, int c, thread F (*out)[2]) {
+  // Do not keep two independent integer products in one cooperative
+  // tensor lifetime. Validate every subgroup against the D64 oracle.
+  static_assert(pairs == 1);
+  constexpr auto desc =
+      matmul2d_descriptor(16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> mm;
+  auto a = mm.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  auto b = mm.template get_right_input_cooperative_tensor<int8_t, int8_t, int>();
+  using L = remove_addrspace_t<decltype(a)>;
+  using R = remove_addrspace_t<decltype(b)>;
+  auto z = mm.template get_destination_cooperative_tensor<L, R, int>();
+  uint4 low[2] = {k[0], k[64]}, high[2] = {k[32], k[96]};
+  float4 scales[2] = {scale[c / 4], scale[c / 4 + 4]};
+  UNROLL
+  for (int r = 0; r < pairs; ++r) {
+    UNROLL
+    for (int i = 0; i < 16; ++i)
+      z[i] = 0;
+    UNROLL
+    for (int f = 0; f < 2; ++f) {
+      UNROLL
+      for (int j = 0; j < 4; ++j) {
+        char4 x = as_type<char4>(q[r][f][j]);
+        char4 y = as_type<char4>(low[f][j]);
+        char4 u = as_type<char4>(high[f][j]);
+        UNROLL
+        for (int t = 0; t < 4; ++t) {
+          a[j * 4 + t] = x[t];
+          int i = (j / 2) * 16 + (j % 2) * 4 + t;
+          b[i] = y[t];
+          b[i + 8] = u[t];
+        }
+      }
+      mm.run(a, b, z);
+    }
+    UNROLL
+    for (int j = 0; j < 16; ++j)
+      out[r][j / 8][j % 8] = float(z[j]) * gain[r][(j / 4) % 2] * scales[j / 8][j % 4];
+  }
+}

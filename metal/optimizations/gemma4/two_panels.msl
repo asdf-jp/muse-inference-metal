@@ -1,0 +1,186 @@
+// D512 prompt. Two teams of four SIMD groups cover separate 32-key
+// panels with the same Q. The full team then produces 64 output channels
+// per SIMD group. One normalization per 64 keys, no change of window.
+template <bool joint, bool shifted, int panels = 2, bool staged = false, bool prepaid = false,
+          bool shared = false>
+inline void add_panel_pair(thread const uint4 *x, thread const uint4 *v, float2 gain, thread F &y0,
+                           thread F &y1, int2 zero = int2(0), int4 init0 = int4(0), int4 init1 = int4(0)) {
+  if constexpr (!joint) {
+    UNROLL
+    for (int j = 0; j < 2; ++j)
+      weighted_sum8<false>(x[j], v[2 * j], v[2 * j + 1], gain, y0, y1);
+  } else {
+    constexpr auto shape = matmul2d_descriptor(16, 32, 32, false, !shared, false,
+                                               matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d<shape, execution_simdgroup> op;
+    using Data = conditional_t<shifted, uint8_t, int8_t>;
+    auto l = op.template get_left_input_cooperative_tensor<Data, Data, int>();
+    auto r = op.template get_right_input_cooperative_tensor<Data, Data, int>();
+    using Left = remove_addrspace_t<decltype(l)>;
+    using Right = remove_addrspace_t<decltype(r)>;
+    auto dst = op.template get_destination_cooperative_tensor<Left, Right, int>();
+    UNROLL
+    for (int i = 0; i < 16; ++i)
+      dst[i] = prepaid ? (i < 8 ? init0 : init1)[i & 3] : 0;
+    UNROLL
+    for (int j = 0; j < panels; ++j) {
+      UNROLL
+      for (int w = 0; w < 4; ++w) {
+        constexpr uint shift = shifted && !staged ? 0x80808080u : 0u;
+        using Quad = conditional_t<shifted, uchar4, char4>;
+        Quad a = as_type<Quad>(x[j][w]);
+        Quad b = as_type<Quad>(v[2 * j][w] ^ shift), c = as_type<Quad>(v[2 * j + 1][w] ^ shift);
+        UNROLL
+        for (int k = 0; k < 4; ++k) {
+          int index = shared ? 4 * w + k : (w / 2) * 16 + (w & 1) * 4 + k;
+          l[4 * w + k] = a[k];
+          r[index] = b[k];
+          r[index + (shared ? 16 : 8)] = c[k];
+        }
+      }
+      op.run(l, r, dst);
+    }
+    UNROLL
+    for (int i = 0; i < 8; ++i) {
+      y0[i] = fma(float(dst[i] - zero[i / 4]), gain[i / 4], y0[i]);
+      y1[i] = fma(float(dst[i + 8] - zero[i / 4]), gain[i / 4], y1[i]);
+    }
+  }
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void g4_pair512_201(device const uint2 *query [[buffer(0)]], device const uint4 *key [[buffer(1)]],
+                    device const uint4 *value [[buffer(2)]], device const float *qs [[buffer(3)]],
+                    device const float *ks [[buffer(4)]], device const float *vs [[buffer(5)]],
+                    device bfloat *out [[buffer(6)]], constant int2 &shape [[buffer(7)]],
+                    uint2 tile [[threadgroup_position_in_grid]], uint simd [[simdgroup_index_in_threadgroup]],
+                    uint lane [[thread_index_in_simdgroup]]) {
+  int length = shape.x, rows = shape.y;
+  int m = (rows + 31) & -32, n = (((length + 31) & -32));
+  int d = int(simd), b = d / 4, h = d & 3, point = d * 32 + int(lane);
+  int who = point / 16, j = 4 * (point & 15), take = (point >> 3) & 1;
+  int group = tile.y / 8;
+  int seq = (tile.y % 8) * ((rows + 15) / 16) + int(tile.x);
+  int head = group * 8 + seq % 8, start = (seq / 8) * 16;
+  int center = length - rows + start, end = min(length, center + 16);
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+  int index = row * 8 + col / 4, offset = head * m + start;
+  float g = qs[offset + who] * 1.44269504089f;
+  uint4 q[4];
+  UNROLL
+  for (int f = 0; f < 4; ++f) {
+    int at = (offset + row) * 64 + h * 16 + f * 4 + col / 4;
+    auto x = query[at], y = query[at + 8 * 64];
+    q[f] = uint4(x.x, y.x, x.y, y.y);
+  }
+  using Scalar = uint;
+  threadgroup int4 dot[2][4][128];
+  threadgroup Scalar digits[2][128];
+  threadgroup float adjust[16], scale[16];
+  int at = who * 8 + (point & 7);
+  F acc[4] = {};
+  float high = -1.e30f, total = 0.f, bias = 0.f;
+  for (int base = 0; base < end; base += 64) {
+    int second = (base + 32 >= n) ? 0 : 32;
+    int first = group * n + base;
+    uint4 k[8];
+    int job = (first + b * second) * 32 + h * 256 + int(lane);
+    UNROLL
+    for (int f = 0; f < 8; ++f)
+      k[f] = key[job + 32 * f];
+    paired_score8<4>(q, k, dot[b][h], index);
+    constexpr int factor = 32;
+    auto src = value + factor * first + d * factor * 4 + int(lane);
+    int ix = first + take * second + (j & 31);
+    float4 gain = *reinterpret_cast<device const float4 *>(ks + ix);
+    float4 weight;
+    weight = *reinterpret_cast<device const float4 *>(vs + ix);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    int4 sum = 0;
+    UNROLL
+    for (int t = 0; t < 4; ++t)
+      sum += dot[take][t][at];
+    float4 a = float4(sum) * g * gain;
+    if (base + 64 > center)
+      a = select(float4(-1.e30f), a, base + j + int4(0, 1, 2, 3) < min(length, center + who + 1));
+    constexpr float limit = 255.f;
+    float r, s = 0.f;
+    float4 z;
+    {
+      float4 t = a + fast::log2(max(weight, float4(0x1p-20f))) + 6.f;
+      float pivot = max(max(t.x, t.y), max(t.z, t.w));
+      UNROLL
+      for (int k = 1; k < 16; k *= 2)
+        pivot = max(pivot, simd_shuffle_xor(pivot, k));
+      float peak = max(high, pivot);
+      r = fast::exp2(high - peak);
+      high = peak;
+      float c = fast::exp2(pivot - peak);
+      s = c * (1.f / (64.f * limit));
+      float4 p = fast::exp2(a - pivot);
+      total = fma(total, r, ((p.x + p.y) + (p.z + p.w)) * c);
+      z = p * weight * (64.f * limit);
+    }
+    {
+      if (!(lane & 15))
+        scale[who] = s;
+      float4 y = clamp(rint(z), 0.f, limit);
+      bias = fma(bias, r, ((y.x + y.y) + (y.z + y.w)) * s);
+      digits[take][at] = as_type<uint>(uchar4(y));
+    }
+    if (!(lane & 15))
+      adjust[who] = r;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float2 correct(adjust[row], adjust[row + 8]);
+    if (simd_any(any(correct != 1.f))) {
+      UNROLL
+      for (int t = 0; t < 4; ++t) {
+        UNROLL
+        for (int z = 0; z < 8; ++z)
+          acc[t][z] *= correct[z / 4];
+      }
+    }
+    {
+      float2 f(scale[row], scale[row + 8]);
+      uint4 left[2];
+      UNROLL
+      for (int t = 0; t < 2; ++t)
+        left[t] = uint4(digits[t][index], digits[t][index + 64], digits[t][index + 4], digits[t][index + 68]);
+      UNROLL
+      for (int y = 0; y < 4; y += 2) {
+        uint4 rhs[4];
+        UNROLL
+        for (int z = 0; z < 4; ++z) {
+          int i = y + (z & 1);
+          rhs[z] = src[32 * i + (z / 2) * 32 * second];
+        }
+        add_panel_pair<true, true>(left, rhs, f, acc[y], acc[y + 1]);
+      }
+    }
+  }
+  UNROLL
+  for (int z = 1; z < 16; z *= 2) {
+    total += simd_shuffle_xor(total, z);
+    bias += simd_shuffle_xor(bias, z);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (!(lane & 15)) {
+    adjust[who] = 1.f / total;
+    scale[who] = 128.f * bias;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int i = 0; i < 2; ++i) {
+    int pos = start + row + i * 8;
+    if (pos >= rows)
+      continue;
+    int base = (pos * 32 + head) * 512 + d * 64 + col, j = i * 4;
+    float inv = adjust[row + i * 8], zero = (scale[row + i * 8]);
+    UNROLL
+    for (int f = 0; f < 4; ++f) {
+      auto y = acc[f];
+      *reinterpret_cast<device bfloat4 *>(out + base + 16 * f) =
+          bfloat4(inv * (float4(y[j], y[j + 1], y[j + 2], y[j + 3]) - zero));
+    }
+  }
+}

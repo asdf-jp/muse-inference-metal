@@ -1,0 +1,85 @@
+// Consume two rows per task on the masked end of a BF16 suffix. The
+// established producer computes the two pairs in order within a group.
+// Their results are independent and use the original branch mask.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void g4_recent_4(device const bfloat *q [[buffer(0)]], device const bfloat *k [[buffer(1)]],
+                 device const bfloat *v [[buffer(2)]], device const bfloat *pk [[buffer(3)]],
+                 device const bfloat *pv [[buffer(4)]], device const float *ks [[buffer(5)]],
+                 device const float *vs [[buffer(6)]], device half *partial [[buffer(7)]],
+                 device float2 *stats [[buffer(8)]], constant PageInfo &info [[buffer(9)]],
+                 uint3 tile [[threadgroup_position_in_grid]], uint simd [[simdgroup_index_in_threadgroup]],
+                 uint lane [[thread_index_in_simdgroup]]) {
+  (void)pk;
+  (void)pv;
+  (void)ks;
+  (void)vs;
+  constant auto &p = info.att;
+  tile.x += uint(info.prefix / p.step);
+  threadgroup float4 scratch[16][4][32];
+  if ((int(tile.x) + 1) * p.step <= p.length - p.rows) {
+    grouped_block<512, false, false, true, true, 8>(q, k, v, partial, stats, p, tile, simd, lane, scratch,
+                                                    info.prefix, p.kh, p.vh);
+  } else {
+    grouped_block<512, false, true, false, true, 8>(q, k, v, partial, stats, p, tile, simd, lane, scratch,
+                                                    info.prefix, p.kh, p.vh);
+  }
+}
+
+// Preserve chronological reduction. Share one pair of exponentials
+// among adjacent accumulator vectors and preload complete windows only.
+template <int take, int ahead>
+kernel void finish_tree(device const half4 *partial [[buffer(0)]], device const float2 *stats [[buffer(1)]],
+                        device bfloat4 *out [[buffer(2)]], constant Attention &p [[buffer(3)]],
+                        uint row [[threadgroup_position_in_grid]],
+                        uint t [[thread_position_in_threadgroup]]) {
+  int stride = 32 * p.rows;
+  int c = take * int(t);
+  float peak = -1.e30f, mass = 0;
+  float4 y[take] = {};
+  int b = 0;
+  for (; b + ahead <= p.parts; b += ahead) {
+    half4 values[ahead][take];
+    float2 info[ahead];
+    UNROLL
+    for (int i = 0; i < ahead; ++i) {
+      int at = int(row) + stride * (b + i);
+      info[i] = stats[at];
+      UNROLL
+      for (int j = 0; j < take; ++j)
+        values[i][j] = partial[at * 128 + c + j];
+    }
+    UNROLL
+    for (int i = 0; i < ahead; ++i) {
+      float top = max(peak, info[i].x);
+      float2 f = fast::exp2(float2(peak, info[i].x) - top);
+      mass = f.x * mass + f.y * info[i].y;
+      UNROLL
+      for (int j = 0; j < take; ++j)
+        y[j] = f.x * y[j] + f.y * float4(values[i][j]);
+      peak = top;
+    }
+  }
+  for (; b < p.parts; ++b) {
+    int at = int(row) + stride * b;
+    float2 info = stats[at];
+    float top = max(peak, info.x);
+    float2 f = fast::exp2(float2(peak, info.x) - top);
+    mass = f.x * mass + f.y * info.y;
+    UNROLL
+    for (int j = 0; j < take; ++j)
+      y[j] = f.x * y[j] + f.y * float4(partial[at * 128 + c + j]);
+    peak = top;
+  }
+  UNROLL
+  for (int j = 0; j < take; ++j)
+    out[row * 128 + c + j] = bfloat4(y[j] / mass);
+}
+
+template [[host_name("g4_finish_tree_1")]] kernel void finish_tree<1, 4>(device const half4 *,
+                                                                         device const float2 *,
+                                                                         device bfloat4 *,
+                                                                         constant Attention &, uint, uint);
+template [[host_name("g4_finish_tree_4")]] kernel void finish_tree<2, 4>(device const half4 *,
+                                                                         device const float2 *,
+                                                                         device bfloat4 *,
+                                                                         constant Attention &, uint, uint);

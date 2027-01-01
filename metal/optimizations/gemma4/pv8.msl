@@ -1,0 +1,85 @@
+// V stored as transposed byte panels for signed integer P*V. One
+// head/position scale is applied to P just before its own conversion.
+// These panels never hold an ancestor or a leaf of the active tree.
+inline int pv_byte(int h, int n, int pos, int f) {
+  int row = f & 7, column = (pos >> 2) & 3;
+  int lane = ((row & 3) << 1) | ((row & 4) << 2) | (column & 1) | ((column & 2) << 2);
+  int word = ((h * n + (pos & ~31)) * 32 + (f >> 4) * 32 + lane) * 4 + ((pos >> 3) & 2) + ((f >> 3) & 1);
+  return word * 4 + (pos & 3);
+}
+
+template <bool shared = false>
+inline void weighted_sum8(uint4 x, uint4 a, uint4 b, float2 scale, thread F &lo, thread F &hi) {
+  constexpr auto desc =
+      matmul2d_descriptor(16, 32, 32, false, !shared, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  auto l = op.template get_left_input_cooperative_tensor<int8_t, int8_t, int>();
+  auto r = op.template get_right_input_cooperative_tensor<int8_t, int8_t, int>();
+  using Left = remove_addrspace_t<decltype(l)>;
+  using Right = remove_addrspace_t<decltype(r)>;
+  auto dst = op.template get_destination_cooperative_tensor<Left, Right, int>();
+  UNROLL
+  for (int w = 0; w < 4; ++w) {
+    char4 p = as_type<char4>(x[w]);
+    char4 u = as_type<char4>(a[w]), v = as_type<char4>(b[w]);
+    UNROLL
+    for (int j = 0; j < 4; ++j) {
+      l[w * 4 + j] = p[j];
+      // Untransposed byte panels exchange the two outer 16x16 quadrants.
+      int at = (w / 2) * (shared ? 8 : 16) + (w % 2) * 4 + j;
+      r[at] = u[j];
+      r[at + (shared ? 16 : 8)] = v[j];
+      dst[w * 4 + j] = 0;
+    }
+  }
+  op.run(l, r, dst);
+  UNROLL
+  for (int i = 0; i < 8; ++i) {
+    lo[i] = fma(float(dst[i]), scale[i / 4], lo[i]);
+    hi[i] = fma(float(dst[i + 8]), scale[i / 4], hi[i]);
+  }
+}
+
+// Fold the individual V scale into the unnormalized BF16 mass. The
+// numerator is a BF16*INT8 product with FP32 accumulators. Do not use
+// that scale on the denominator or across any other key position.
+template <bool shared>
+inline void weighted_mixed(bfloat4 x0, bfloat4 x1, bfloat4 y0, bfloat4 y1, uint4 a, uint4 b, thread F &lo,
+                           thread F &hi) {
+  constexpr auto spec =
+      matmul2d_descriptor(16, 32, 32, false, !shared, true, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<spec, execution_simdgroup> op;
+  auto l = op.template get_left_input_cooperative_tensor<bfloat, int8_t, float>();
+  auto r = op.template get_right_input_cooperative_tensor<bfloat, int8_t, float>();
+  using Left = remove_addrspace_t<decltype(l)>;
+  using Right = remove_addrspace_t<decltype(r)>;
+  auto acc = op.template get_destination_cooperative_tensor<Left, Right, float>();
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    l[j] = x0[j];
+    l[j + 4] = x1[j];
+    l[j + 8] = y0[j];
+    l[j + 12] = y1[j];
+  }
+  UNROLL
+  for (int i = 0; i < 8; ++i) {
+    acc[i] = lo[i];
+    acc[i + 8] = hi[i];
+  }
+  UNROLL
+  for (int w = 0; w < 4; ++w) {
+    char4 u = as_type<char4>(a[w]), v = as_type<char4>(b[w]);
+    UNROLL
+    for (int j = 0; j < 4; ++j) {
+      int at = (w / 2) * (shared ? 8 : 16) + (w % 2) * 4 + j;
+      r[at] = u[j];
+      r[at + (shared ? 16 : 8)] = v[j];
+    }
+  }
+  op.run(l, r, acc);
+  UNROLL
+  for (int i = 0; i < 8; ++i) {
+    lo[i] = acc[i];
+    hi[i] = acc[i + 8];
+  }
+}

@@ -1,0 +1,149 @@
+// One or two full rows in a threadgroup. The second row is eight positions
+// away in the same 16-row activation panel. Retain the original 1024-thread
+// RMS evaluation order regardless of the number of physical threads.
+template <int count, int rows>
+inline void handoff_rms(thread bfloat4 (&x)[rows][count][2], thread float (&gain)[rows],
+                        threadgroup float *tmp, int sg, int lane) {
+  EXPAND
+  for (int i = 0; i < count; ++i) {
+    EXPAND
+    for (int a = 0; a < rows; ++a) {
+      float z = simd_sum(squared(squared(0.f, x[a][i][0]), x[a][i][1]));
+      if (!lane)
+        tmp[32 * a + sg + i * (32 / count)] = z;
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  EXPAND
+  for (int a = 0; a < rows; ++a)
+    gain[a] = precise::rsqrt(simd_sum(tmp[32 * a + lane]) / 5376.f + 1.e-6f);
+}
+
+template <int count, int layout, int warm, bool emit>
+inline void handoff_strip(device const bfloat4 *skip, device const bfloat4 *projection,
+                          device const bfloat4 *post, device const bfloat4 *pre, device const bfloat *scalar,
+                          device bfloat4 *residual, device uint *codes, device float *scales,
+                          device bfloat *means, uint line, uint tid, uint lane, uint sg,
+                          threadgroup float *tmp, device half4 *data) {
+  constexpr int rows = layout ? 2 : 1;
+  constexpr int stride = 1024 / count;
+  int start = layout ? int(line / 8) * 16 + int(line & 7) : int(line);
+  bfloat4 x[rows][count][2], add[rows][count][2];
+  bfloat4 mult[count][2], second[count][2];
+  bfloat factor = scalar[0];
+  EXPAND
+  for (int i = 0; i < count; ++i) {
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      int pos = int(tid) + stride * i + h * 1024;
+      if (warm && pos < 1344) {
+        mult[i][h] = post[pos];
+        if (warm > 1)
+          second[i][h] = pre[pos];
+      }
+      EXPAND
+      for (int a = 0; a < rows; ++a) {
+        int src = (start + 8 * a) * 1344 + pos;
+        x[a][i][h] = pos < 1344 ? projection[src] : bfloat4(0);
+        if (warm && pos < 1344)
+          add[a][i][h] = skip[src];
+      }
+    }
+  }
+  float gain[rows];
+  handoff_rms<count, rows>(x, gain, tmp, int(sg), int(lane));
+  EXPAND
+  for (int i = 0; i < count; ++i) {
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      int pos = int(tid) + stride * i + h * 1024;
+      if (pos >= 1344)
+        continue;
+      bfloat4 w = warm ? mult[i][h] : post[pos];
+      EXPAND
+      for (int a = 0; a < rows; ++a) {
+        int src = (start + 8 * a) * 1344 + pos;
+        bfloat4 delta = bfloat4(float4(w) * float4(bfloat4(float4(x[a][i][h]) * gain[a])));
+        bfloat4 s = warm ? add[a][i][h] : skip[src];
+        bfloat4 y = bfloat4(float4(bfloat4(float4(s) + float4(delta))) * float(factor));
+        residual[src] = y;
+        x[a][i][h] = y;
+      }
+    }
+  }
+  handoff_rms<count, rows>(x, gain, tmp + 32 * rows, int(sg), int(lane));
+  EXPAND
+  for (int i = 0; i < count; ++i) {
+    EXPAND
+    for (int h = 0; h < 2; ++h) {
+      int pos = int(tid) + stride * i + h * 1024;
+      if (pos >= 1344)
+        continue;
+      bfloat4 w = warm > 1 ? second[i][h] : pre[pos];
+      int strip = pos / 16, tile = (start / 16) * 84 + strip;
+      int r = start & 7, j = (start >> 3) & 1, b = (pos & 15) >> 1;
+      int offset = (r & 3) * 2 + (r & 4) * 4 + (b & 1) + (b & 2) * 4;
+      int dest = (tile * 2 + b / 4) * 32 + offset;
+      uint2 packed = 0;
+      EXPAND
+      for (int a = 0; a < rows; ++a) {
+        bfloat4 val = w * bfloat4(float4(x[a][i][h]) * gain[a]);
+        if constexpr (emit)
+          data[(start + 8 * a) * 1344 + pos] = half4(float4(val));
+        ushort4 z = as_type<ushort4>(val) & ushort4(0x7fff);
+        uint high = max(max(z.x, z.y), max(z.z, z.w));
+        EXPAND
+        for (int k = 1; k < 16; k *= 2)
+          high = max(high, simd_shuffle_xor(high, k));
+        float maximum = as_type<float>(high << 16);
+        float inv = maximum > 0.f ? precise::divide(127.f, maximum) : 0.f;
+        uint e = high >> 7;
+        float4 f = float4(val), q;
+        if (e >= 9 && e <= 246)
+          q = rint(f * inv);
+        else
+          q = e == 255 ? float4(0.f)
+                       : clamp(rint(isfinite(inv) ? f * inv : precise::divide(f, float4(maximum)) * 127.f),
+                               -127.f, 127.f);
+        packed[a] = as_type<uint>(char4(q));
+        float sum = (q.x + q.y) + (q.z + q.w);
+        EXPAND
+        for (int k = 1; k < 16; k *= 2)
+          sum += simd_shuffle_xor(sum, k);
+        if (!(pos & 15)) {
+          float s = precise::divide(maximum, 127.f);
+          scales[tile * 16 + 2 * r + j + a] = e == 255 ? as_type<float>(0x7fc00000u) : s;
+          means[(start + 8 * a) * 84 + strip] = bfloat(s * (sum / 64.f));
+        }
+      }
+      if constexpr (layout == 0)
+        codes[4 * dest + 2 * (pos & 1) + j] = packed[0];
+      if constexpr (layout == 1)
+        reinterpret_cast<device uint2 *>(codes)[2 * dest + (pos & 1)] = packed;
+      if constexpr (layout == 2) {
+        uint2 other = simd_shuffle_xor(packed, 1);
+        if (!(pos & 1))
+          reinterpret_cast<device uint4 *>(codes)[dest] = uint4(packed, other);
+      }
+    }
+  }
+}
+
+template <int count, int layout, int warm>
+[[kernel, max_total_threads_per_threadgroup(1024 / count)]]
+void handoff(device const bfloat4 *skip [[buffer(0)]], device const bfloat4 *projection [[buffer(1)]],
+             device const bfloat4 *post [[buffer(2)]], device const bfloat4 *pre [[buffer(3)]],
+             device const bfloat *scalar [[buffer(4)]], device bfloat4 *residual [[buffer(5)]],
+             device uint *codes [[buffer(6)]], device float *scales [[buffer(7)]],
+             device bfloat *means [[buffer(8)]], uint line [[threadgroup_position_in_grid]],
+             uint tid [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+             uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float tmp[layout ? 128 : 64];
+  handoff_strip<count, layout, warm, false>(skip, projection, post, pre, scalar, residual, codes, scales,
+                                            means, line, tid, lane, sg, tmp, nullptr);
+}
+
+template [[host_name("g4_handoff_202")]] kernel void
+handoff<2, 0, 2>(device const bfloat4 *, device const bfloat4 *, device const bfloat4 *,
+                 device const bfloat4 *, device const bfloat *, device bfloat4 *, device uint *,
+                 device float *, device bfloat *, uint, uint, uint, uint);

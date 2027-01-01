@@ -1,0 +1,194 @@
+// Initial prompt only. Each half SIMD handles one 256-channel vector.
+// Each row keeps its own Q/K gain. Only the transient operand is quantized.
+// Local V is transposed losslessly, and both cache planes remain BF16.
+kernel void g4_attention_window_stage(device const bfloat *q [[buffer(0)]],
+                                      device const bfloat *k [[buffer(1)]],
+                                      device const bfloat *v [[buffer(2)]], device uint *bq [[buffer(3)]],
+                                      device uint *bk [[buffer(4)]], device bfloat4 *bv [[buffer(5)]],
+                                      device float *qs [[buffer(6)]], device float *ks [[buffer(7)]],
+                                      constant Attention &p [[buffer(8)]],
+                                      uint tid [[thread_position_in_grid]],
+                                      uint lane [[thread_index_in_simdgroup]]) {
+  int m = (p.rows + 15) & -16, n = (p.length + 31) & -32;
+  int i = int(tid) >> 4;
+  bool query = i < 32 * m;
+  if (!query)
+    i -= 32 * m;
+  int stride = query ? m : n, head = i / stride, row = i % stride;
+  int offset = query ? p.qh * head + p.qt * row : p.kh * head + p.kt * row;
+  int ch = int(lane & 15) * 16;
+  float4 x[4];
+  float high = 0.f;
+  bool bad = false, valid = row < (query ? p.rows : p.length);
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    int f = ch + j * 4;
+    x[j] =
+        valid ? float4(*reinterpret_cast<device const bfloat4 *>((query ? q : k) + offset + f)) : float4(0.f);
+    bad |= any((as_type<uint4>(x[j]) & 0x7f800000u) == 0x7f800000u);
+    if (!query) {
+      int part = (row >> 4) & 1, side = (row >> 3) & 1;
+      int owner = ((row & 3) << 1) | ((row & 4) << 2) | (j & 1) | ((j & 2) << 2);
+      int slot = (i & ~31) * 64 + (ch >> 4) * 128 + part * 64 + owner * 2 + side;
+      bv[slot] =
+          valid ? *reinterpret_cast<device const bfloat4 *>(v + head * p.vh + row * p.vt + f) : bfloat4(0);
+    }
+  }
+  if (p.step)
+    spread<128>(x, lane);
+  UNROLL
+  for (int j = 0; j < 4; ++j)
+    high = max(high, abs_maximum(x[j]));
+  UNROLL
+  for (int s = 1; s < 16; s *= 2) {
+    high = max(high, simd_shuffle_xor(high, s));
+    bad |= bool(simd_shuffle_xor(int(bad), s));
+  }
+  if (!ch)
+    (query ? qs : ks)[i] = bad ? as_type<float>(0x7fc00000u) : high / 127.f;
+  UNROLL
+  for (int j = 0; j < 4; ++j) {
+    float4 z = precise::divide(x[j], float4(high > 0.f ? high : 1.f)) * 127.f;
+    auto a = bad ? char4(0) : char4(clamp(rint(z), -127.f, 127.f));
+    int dst = query ? i * 64 + ch / 4 + j : stream_index(i, ch + 4 * j) - (i & ~31) * 64;
+    (query ? bq : bk)[dst] = as_type<uint>(a);
+  }
+}
+
+// The two query heads of one KV head can occupy the same threadgroup.
+// The window start and end are checked independently for every query,
+// including when the prior context is shorter than the window.
+template <int groups, int pre>
+[[kernel, max_total_threads_per_threadgroup(groups * 2 * 32)]]
+void window_read(device const uint2 *q [[buffer(0)]], device const uint4 *k [[buffer(1)]],
+                 device const uint4 *v [[buffer(2)]], device const float *qs [[buffer(3)]],
+                 device const float *ks [[buffer(4)]], device bfloat *out [[buffer(5)]],
+                 constant int2 &shape [[buffer(6)]], uint2 tile [[threadgroup_position_in_grid]],
+                 uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  int length = shape.x, rows = shape.y;
+  int m = (rows + 15) & -16, n = (length + 31) & -32;
+  int d = int(simd) % groups, s = int(simd) / groups;
+  int pos = int(tile.x) * 16, h = int(tile.y) * 2 + s, kv = h / 2;
+  int qi = h * m + pos, center = length - rows + pos;
+  int row = ((lane >> 1) & 3) + ((lane >> 2) & 4), col = (lane & 1) * 4 + (lane & 8);
+  int index = row * 8 + col / 4;
+  constexpr int width = 16 / groups, count = 4 / groups;
+  uint4 query[width / 2];
+  F acc[width] = {};
+  UNROLL
+  for (int f = 0; f < width / 2; ++f) {
+    int at = (qi + row) * 32 + d * width * 2 + 4 * f + col / 4;
+    uint2 a = q[at], b = q[at + 8 * 32];
+    query[f] = uint4(a.x, b.x, a.y, b.y);
+  }
+  threadgroup int4 scratch[2][groups][128];
+  threadgroup bfloat4 post[2][128];
+  threadgroup float factors[2][16];
+  float peak[count], mass[count], gains[count];
+  int t = d * 32 + int(lane), j = 4 * (lane & 7);
+  UNROLL
+  for (int a = 0; a < count; ++a) {
+    peak[a] = -1.e30f;
+    mass[a] = 0.f;
+    gains[a] = qs[qi + t / 8 + a * (groups * 4)] * 1.44269504089f;
+  }
+  int first = max(0, center - 1023) & -32, last = min(center + 16, length);
+  for (int base = first; base < last; base += 32) {
+    int kp = kv * n + base;
+    uint4 words[width];
+    UNROLL
+    for (int f = 0; f < width; ++f)
+      words[f] = k[kp * 16 + d * width * 32 + 32 * f + lane];
+    paired_score8<width / 2>(query, words, scratch[s][d], index);
+    uint4 cache[pre ? pre : 1];
+    auto values = v + kp * 32 + d * width * 64 + lane;
+    UNROLL
+    for (int z = 0; z < pre; ++z)
+      cache[z] = values[32 * z];
+    float4 gain = *reinterpret_cast<device const float4 *>(ks + kp + j);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    UNROLL
+    for (int a = 0; a < count; ++a) {
+      int point = t + a * 32 * groups, who = point / 8;
+      int4 sum = 0;
+      UNROLL
+      for (int g = 0; g < groups; ++g)
+        sum += scratch[s][g][point];
+      float4 score = float4(sum) * gains[a] * gain;
+      if (base + 32 > center || base < center + 15 - 1023) {
+        int4 distance = center + who - base - j - int4(0, 1, 2, 3);
+        score = select(float4(-1.e30f), score, (distance >= 0) & (distance < 1024));
+      }
+      float high = max(peak[a], max(max(score.x, score.y), max(score.z, score.w)));
+      UNROLL
+      for (int i = 1; i < 8; i *= 2)
+        high = max(high, simd_shuffle_xor(high, i));
+      float adjust = fast::exp2(peak[a] - high);
+      peak[a] = high;
+      float4 e = fast::exp2(score - high);
+      mass[a] = fma(mass[a], adjust, (e.x + e.y) + (e.z + e.w));
+      post[s][point] = bfloat4(e);
+      if (!(lane & 7))
+        factors[s][who] = adjust;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    B p[2];
+    UNROLL
+    for (int i = 0; i < 2; ++i) {
+      bfloat4 lo = post[s][index + i * 4], hi = post[s][index + i * 4 + 64];
+      p[i] = B(lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w);
+    }
+    float2 scale(factors[s][row], factors[s][row + 8]);
+    if (simd_any(any(scale != 1.f))) {
+      UNROLL
+      for (int f = 0; f < width; ++f) {
+        UNROLL
+        for (int x = 0; x < 8; ++x)
+          acc[f][x] *= scale[x / 4];
+      }
+    }
+    UNROLL
+    for (int f = 0; f < width; f += 2) {
+      B data[4];
+      UNROLL
+      for (int u = 0; u < 4; ++u) {
+        int at = 2 * f + u;
+        data[u] = as_type<B>(at < pre ? cache[at] : values[32 * at]);
+      }
+      product<false>(p[0], data[0], data[2], acc[f], acc[f + 1]);
+      product<false>(p[1], data[1], data[3], acc[f], acc[f + 1]);
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  UNROLL
+  for (int a = 0; a < count; ++a) {
+    UNROLL
+    for (int i = 1; i < 8; i *= 2)
+      mass[a] += simd_shuffle_xor(mass[a], i);
+    if (!(lane & 7))
+      factors[s][t / 8 + a * groups * 4] = 1.f / mass[a];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  UNROLL
+  for (int u = 0; u < 2; ++u) {
+    int x = pos + row + 8 * u;
+    if (x >= rows)
+      continue;
+    int base = (x * 32 + h) * 256 + col + d * width * 16;
+    float norm = factors[s][row + 8 * u];
+    UNROLL
+    for (int f = 0; f < width; ++f) {
+      F y = acc[f];
+      *reinterpret_cast<device bfloat4 *>(out + base + 16 * f) =
+          bfloat4(norm * float4(y[u * 4], y[u * 4 + 1], y[u * 4 + 2], y[u * 4 + 3]));
+    }
+  }
+}
+
+template [[host_name("g4_win256_2")]] kernel void
+window_read<4, 4>(device const uint2 *, device const uint4 *, device const uint4 *, device const float *,
+                  device const float *, device bfloat *, constant int2 &, uint2, uint, uint);
+template [[host_name("g4_win256_4")]] kernel void
+window_read<2, 0>(device const uint2 *, device const uint4 *, device const uint4 *, device const float *,
+                  device const float *, device bfloat *, constant int2 &, uint2, uint, uint);
