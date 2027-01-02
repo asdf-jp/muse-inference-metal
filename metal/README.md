@@ -11,7 +11,7 @@ Choose a launcher and keep its Python environment separate. Both serve `/health`
 | Options | `--variant exact` or `turbo` | `--profile standard` (default) or `turbo` |
 | Inputs | [ExecuTorch export](model.lock.json) | [MLX target and BF16 Assistant](optimizations/gemma4/models.lock.json) |
 | Execution | Native batching worker | One serialized MLX worker with a bounded queue |
-| Performance | [Charts](../README.md#glimmer-performance) · [Glimmer benchmarks](docs/performance.md) | [Charts](../README.md#gemma-performance) · [Gemma measurements](docs/gemma4-results.md) |
+| Performance | [Charts](../README.md#glimmer-performance) · [Glimmer benchmarks](docs/performance.md) | [Same weights](docs/gemma4-servers.md) · [Fastest tested](docs/gemma4-servers.md#fastest-measured-configurations) · [In-process measurements](docs/gemma4-results.md) |
 
 ## One text client for both models
 

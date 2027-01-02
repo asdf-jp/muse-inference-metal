@@ -1,4 +1,4 @@
-"""Build or verify the Gemma README figures from the published timing aggregates."""
+"""Build or verify the in-process Gemma figures from the published timing aggregates."""
 import argparse
 import csv
 from math import isclose, isfinite

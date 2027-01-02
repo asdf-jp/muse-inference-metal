@@ -1,6 +1,6 @@
 # Reproducing the Gemma checks
 
-[Setup](gemma4.md) · [Runtime](gemma4-runtime.md) · [Measurements](gemma4-results.md) · [Source package](distribution.md#source-package)
+[Setup](gemma4.md) · [Runtime](gemma4-runtime.md) · [Measurements](gemma4-results.md) · [Server comparison](gemma4-servers.md#reproduce-the-comparison) · [Source package](distribution.md#source-package)
 
 Use a clean source tree, the [separate Gemma environment](gemma4.md#install), and a prepared target and Assistant. Start in `metal/`. The tests use plain Python assertions. Leave optimization flags off. Close any model server first. Run each GPU command in a fresh process, one at a time. The long checks can take minutes and load multiple copies of the model in unified memory.
 
@@ -15,6 +15,15 @@ python gemma4.py check --model "$MODEL" --drafts "$DRAFTS" --profile "$PROFILE"
 ```
 
 Repeat with `PROFILE=turbo` after [calibration](gemma4.md#turbo). For an authorized mixed checkpoint, set `MODEL` and `DRAFTS` to the two local directories from [mixed preparation](gemma4.md#local-mixed-target). Capture the JSON settings including the draft and binary digests. For full-vocabulary draft tests, select `standard` and add `--draft full` to commands that take `--profile`.
+
+## Comparing text servers
+
+Use [the streaming benchmark](gemma4-servers.md#reproduce-the-comparison) to compare Muse with MLX-LM, oMLX, TensorFold, mlxcel, Basalt and MLX-VLM on the same target files. A [second comparison](gemma4-servers.md#fastest-measured-configurations) adds llama.cpp and allows different weights. To check the published tables and charts on any machine with Python 3.12, run the following command from `metal/`. It reads the per-turn CSV and needs no model files, additional packages or network.
+
+```sh
+python -m results.gemma4_servers
+python -m unittest checks.gemma4.test_compare_servers
+```
 
 ## Live HTTP and cache checks
 

@@ -37,22 +37,28 @@ python examples/text_chat.py --port 18762 "空が青い理由を二文で教え�
 
 ## Gemma の性能と使い方
 
-[導入と使い方](gemma4-ja.md) · [測定条件と全結果](gemma4-results.md) · [対話の評価](gemma4-ja.md#実機での測定結果) · [検算手順](gemma4-checks.md)
+[導入と使い方](gemma4-ja.md) · [サーバー比較と測定条件](gemma4-ja.md#サーバー間の速度比較) · [推論処理の測定](gemma4-results.md) · [対話の評価](gemma4-ja.md#実機での測定結果) · [検算手順](gemma4-checks.md)
 
-[![Gemma の oQ4e で 32K の日本語対話。生成速度は Standard が 89.95、Turbo が 96.06 tok/s。継続時の本文開始は中央値で 95.8 ミリ秒と 87.2 ミリ秒。](gemma4-data/profiles.svg)](gemma4-results.md#six-japanese-roles-on-oq4e)
+### 同じ本体重みで比較
 
-6 人物で各 2 系列、各 5 往復の計 60 返信を比べると、**Turbo の生成速度は Standard より 6.8% 高く**、初読から 2 返信の完了までは平均で **13.71 秒から 13.41 秒**に短縮しました。自由な発話 36 件は、設定を変更する回とその後の確認を除いた集計です。
+[![oQ4e 32K の同じ重みでの日本語会話。初読速度、本文速度、継続の待ち時間。本文は各構成で次の tok/s。MLX-LM 33.54, oMLX auto (VLM) 24.77, oMLX + DFlash-2 24.50, TensorFold 22.65, mlxcel 24.06, Basalt 23.49, MLX-VLM 29.61, Muse Standard 85.85, Muse Turbo 92.19。](gemma4-data/server-same.svg)](gemma4-ja.md#サーバー間の速度比較)
 
-[![標準 IT の 32K と oQ4e の 16K・32K で初読と生成を比較。標準 IT の 32K で Turbo は初読 2,893 tok/s、生成 97.40 tok/s。](gemma4-data/throughput.svg)](gemma4-results.md#two-japanese-roles)
+**Heretic ARA oQ4e** の同じ重みで、32K の履歴の初読から日本語の 2 返信を終えるまで、**Muse Standard は平均 13.72 秒、Muse Turbo は 13.41 秒**でした。他の構成では下書きなしの MLX-VLM が平均 **29.89 秒**で最短でした。継続時の待ち時間は、履歴をどこまで再利用できるかで大きく変わります。[初回と継続の待ち時間、入力長別の速度](gemma4-ja.md#サーバー間の速度比較)も確認できます。
 
-2 枚目は先ほどの 6 人物のうち 2 人物に絞り、同じ seed で 2 回ずつ測った結果です。IT は標準の 4bit 版、oQ4e は混合量子化版です。Gemma はウォームアップ後に 1 会話ずつ処理し、[初読と生成の計測区間](gemma4-results.md#what-was-measured)も Glimmer と異なります。
+### ランタイム別の実測最速構成
+
+[![IT 32K の各ランタイムで最も速かった本文生成速度、単位は tok/s。Muse Turbo 93.90, MLX-LM 35.48, llama.cpp Q4_0 · batch 8K 34.20, MLX-VLM · A8, step 4K 31.07, oMLX Assistant · block 2 29.06, Basalt PV · Q3, row, direct 26.64, mlxcel 24.81, TensorFold · direct 23.41。](gemma4-data/server-fastest.svg)](gemma4-ja.md#ランタイム別の実測最速構成)
+
+**標準 IT の 32K** では、重みの量子化方式が違う構成も含め、ランタイムごとに 60 返信の合算本文速度が最高だったものを選びました。初読と継続待ちも同じ構成の値です。Basalt は PV-MACaQ、llama.cpp は GGUF Q4_0、ほかは元の MLX 4bit を使っています。[使用した重みと出力の確認結果](gemma4-ja.md#ランタイム別の実測最速構成)を併記しています。
+
+両図とも 6 人物 × 2 系列 × 5 往復を 1 会話ずつ HTTP で測定しました。**Input** は初回の本文が届くまでの入力速度、**Reply** は最初に届いた部分を除いた本文速度、**Follow-up** は継続時に本文が届くまでの時間の中央値です。
 
 | 設定 | 向いている用途 |
 |---|---|
 | **Standard** | 初めて使うときの既定設定です。英語やコードでは `--draft full` を付けると下書きにも全語彙を使えます。 |
 | **Turbo** | 日本語の会話を速くしたいときに、[手元で下書きを補正](gemma4-ja.md#turbo-の補正)して使います。指示への追従や設定の記憶も確認してください。 |
 
-どちらも Glimmer の Exact 相当の出力一致は保証しません。上の 12 組の会話を方式名を伏せて AI が読んだところ、[代筆や記憶違いなどの指摘](gemma4-ja.md#実機での測定結果)があったのは各 60 返信のうち Standard が 3 件、Turbo が 9 件でした。
+どちらも Glimmer の Exact 相当の出力一致は保証しません。oQ4e 32K の Muse 2 設定による 12 組の会話を方式名を伏せて AI が読んだところ、[代筆や記憶違いなどの指摘](gemma4-ja.md#実機での測定結果)があったのは各 60 返信のうち Standard が 3 件、Turbo が 9 件でした。
 
 ## ビルド
 

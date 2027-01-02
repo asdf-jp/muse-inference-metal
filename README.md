@@ -28,22 +28,28 @@ Build from one checkout with a separate Python environment for each model. Downl
 
 ## Gemma performance
 
-[Benchmarks](metal/docs/gemma4-results.md) · [Conversation review](metal/docs/gemma4-results.md#reading-the-conversations) · [Numerical checks](metal/docs/gemma4-results.md#numerical-checks)
+[Server comparison](metal/docs/gemma4-servers.md) · [In-process benchmarks](metal/docs/gemma4-results.md) · [Conversation review](metal/docs/gemma4-results.md#reading-the-conversations) · [Numerical checks](metal/docs/gemma4-results.md#numerical-checks)
 
-[![Gemma oQ4e at 32K. Standard and Turbo generated 89.95 and 96.06 tok/s. On later turns the first text appeared after a median of 95.8 and 87.2 ms.](metal/docs/gemma4-data/profiles.svg)](metal/docs/gemma4-results.md#six-japanese-roles-on-oq4e)
+### Same target weights
 
-**Turbo decoded 6.8% faster** than Standard across 60 Japanese replies per profile. Including the initial read, the first two replies took **13.71 s with Standard and 13.41 s with Turbo** on average. The 36 free-form replies exclude the turns that update or check a fact.
+[![One oQ4e 32K target. Opening rate, visible output and time to resume. Selected reply rates in tok/s. MLX-LM 33.54, oMLX auto (VLM) 24.77, oMLX + DFlash-2 24.50, TensorFold 22.65, mlxcel 24.06, Basalt 23.49, MLX-VLM 29.61, Muse Standard 85.85, Muse Turbo 92.19.](metal/docs/gemma4-data/server-same.svg)](metal/docs/gemma4-servers.md#same-target-weights)
 
-[![Gemma Prefill and Decode for the standard IT target at 32K and oQ4e at 16K and 32K. On IT at 32K, Turbo reads 2,893 tok/s and generates 97.40 tok/s.](metal/docs/gemma4-data/throughput.svg)](metal/docs/gemma4-results.md#two-japanese-roles)
+With the same **Heretic ARA oQ4e** weights, reading a 32K conversation and finishing two Japanese replies took **13.72 s with Muse Standard and 13.41 s with Muse Turbo** on average. Of the other settings, MLX-VLM without a draft finished the two replies soonest at **29.89 s**. Reusing history strongly affects how long you wait between turns. See [time to first text and completion](metal/docs/gemma4-servers.md#waiting-for-replies) and [all three inputs](metal/docs/gemma4-servers.md#input-and-output-rates).
 
-This second test repeats two of the six roles at the same seeds. **IT** is the standard 4-bit model. **oQ4e** is a separate mixed-bit model. Gemma timings cover one active conversation after warm-up. The [workloads and timing boundaries](metal/docs/gemma4-results.md#what-was-measured) differ from Glimmer's.
+### Fastest measured configurations
+
+[![Fastest measured reply rates per runtime on IT at 32K, in tok/s. Muse Turbo 93.90, MLX-LM 35.48, llama.cpp Q4_0 · batch 8K 34.20, MLX-VLM · A8, step 4K 31.07, oMLX Assistant · block 2 29.06, Basalt PV · Q3, row, direct 26.64, mlxcel 24.81, TensorFold · direct 23.41.](metal/docs/gemma4-data/server-fastest.svg)](metal/docs/gemma4-servers.md#fastest-measured-configurations)
+
+On the **standard IT model at 32K**, we selected one configuration per runtime by visible reply speed across 60 replies. Input and waiting time come from that same configuration. Basalt uses PV-MACaQ and llama.cpp uses GGUF Q4_0. The other winners use the original MLX 4-bit weights. See [weights, drafts and output checks](metal/docs/gemma4-servers.md#fastest-measured-configurations).
+
+Both charts use one active HTTP chat, six Japanese roles, two seed series and five turns. **Input** measures the opening prompt through the first visible text. **Reply** counts text streamed after that first burst. **Follow-up** is the median wait for text on later turns.
 
 | Profile | When to use it |
 |---|---|
 | **Standard** | Start here. For English and code, try `--draft full` to let the Assistant propose from the full vocabulary. |
 | **Turbo** | For faster Japanese dialogue after [local Assistant calibration](metal/docs/gemma4.md#turbo). Check how well it follows instructions and remembers earlier turns. |
 
-Neither Gemma profile guarantees identical output to another implementation. In a [blinded AI review](metal/docs/gemma4-results.md#reading-the-conversations) of the 12 conversation pairs, the reviewer flagged 3 of 60 Standard replies and 9 of 60 Turbo replies.
+Neither Gemma profile guarantees identical output to another implementation. In a [blinded AI review](metal/docs/gemma4-results.md#reading-the-conversations) of the 12 oQ4e 32K Muse conversation pairs, the reviewer flagged 3 of 60 Standard replies and 9 of 60 Turbo replies.
 
 ## Get started
 

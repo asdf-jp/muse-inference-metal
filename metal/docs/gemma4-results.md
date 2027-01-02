@@ -1,12 +1,14 @@
 # Gemma 4 31B measurements on M5 Ultra
 
-[Setup](gemma4.md) · [日本語](gemma4-ja.md) · [Reproduce](gemma4-checks.md) · [API](gemma4-api.md) · [Implementation](gemma4-runtime.md)
+[Setup](gemma4.md) · [日本語](gemma4-ja.md) · [Server comparison](gemma4-servers.md) · [Reproduce](gemma4-checks.md) · [API](gemma4-api.md) · [Implementation](gemma4-runtime.md)
 
 Use **Standard** for a first run. For English and code, try `--draft full` on Standard. For Japanese dialogue, compare Turbo on the same target with the teacher identified below. Across 60 Japanese replies per profile on oQ4e at 32K, Turbo generated 6.8% more IDs per second. Mean elapsed time for the first two replies fell by 0.30 seconds. The anonymous reading raised more concerns with Turbo.
 
 [![Six Japanese roles on oQ4e at 32K. Standard and Turbo decoded at 89.95 and 96.06 tok/s. The first two replies including prefill took 13.71 and 13.41 seconds on average.](gemma4-data/profiles.svg)](#six-japanese-roles-on-oq4e)
 
 ## What was measured
+
+See the [streaming HTTP benchmark](gemma4-servers.md) for two comparisons, one using the same weights and one choosing each runtime’s fastest tested configuration. It measures what reaches the client. The charts on this page use timings inside the runtime and count generated IDs.
 
 - One 80-core M5 Ultra with 256 GiB, macOS 27.0, Xcode 27.3 and arm64 Python 3.12.14. One GPU worker, one active conversation. Each timing process loads a model, warms up on a short sum, then starts fresh conversations. The public application benchmark includes template rendering, incremental decoding and prompt retention. HTTP has its own table.
 - **IT** is the locked standard 4-bit target. **oQ4e** is a separate mixed-bit derivative. See [scope and terms](distribution.md#gemma-models-and-tools). No further target compression. The teacher in parentheses calibrated the **Assistant**. An IT user can build Turbo entirely with IT. Turbo (oQ4e) on IT uses the other teacher and requires a separately authorized checkpoint.
@@ -86,6 +88,8 @@ The full draft gave the highest English decode rate on both targets here. The se
 
 ## Loopback HTTP
 
+For all six roles across servers, see the [server comparison](gemma4-servers.md). This smaller test includes startup and replay.
+
 Starting the process, checking files, loading the model and retrieving settings took 8.46–9.46 seconds across seven launches. We did not flush the OS file cache. To measure first-prompt latency separately, we kept the server running and used the first Japanese role once per configuration and length. Initial and later are seconds or milliseconds from the client call to the first nonblank SSE delta. The end columns measure through stream completion, including the corresponding request. Replay is the time to receive the second full JSON response again with the open prompt already cached. Generation still runs on replay.
 
 | Target | Profile (teacher) | Initial, s | Later, ms | First end, s | Next end, s | New prompt IDs | Replay, s |
@@ -153,7 +157,7 @@ The [state test](../checks/gemma4/verify_state.py) also changes rejected sibling
 
 ## Data and units
 
-From `metal/` run `python -m results.gemma4` to check both README charts against [timings.csv](gemma4-data/timings.csv). Use `python -m results.gemma4 --out /tmp/gemma-charts` with a new output directory to [render the charts](../results/gemma4.py) using only the Python 3.12 standard library.
+From `metal/` run `python -m results.gemma4` to check the two in-process charts on this page against [timings.csv](gemma4-data/timings.csv). Use `python -m results.gemma4 --out /tmp/gemma-charts` with a new output directory to [render the charts](../results/gemma4.py) using only the Python 3.12 standard library. Run [`python -m results.gemma4_servers`](gemma4-checks.md#comparing-text-servers) for the Gemma server charts in the README.
 
 - [Application timings](gemma4-data/timings.csv) can be regenerated with [the timing tool](gemma4-checks.md#pool-complete-timing-runs). `paired` denotes two passes at offset 0, `single` is the one-pass Japanese full draft and `expanded` covers the six roles. `0+12345` pools both offsets. Group `en` is English. Japanese groups use nominal thousands of 1,024 IDs and an optional `-free` suffix. A group and its subsets must not be added together.
 - `first_ids` and `first_s` sum initial reads. `ttft` and `first_body` average initial times in seconds. `later_ttft_ms` and `body_ms` are follow-up medians. `pair_p90_s` and `body_p90_ms` describe the slower end. `wall_s` sums complete turns. `mlx_gib` is a maximum. A blank teacher denotes the original uncalibrated draft.

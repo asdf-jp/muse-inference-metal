@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="811" viewBox="0 0 1000 811" role="img" aria-labelledby="title desc">
+<title id="title">Same target weights</title><desc id="desc">Gemma 4 31B   ·   Heretic ARA oQ4e   ·   32K   ·   M5 Ultra. Japanese chat over HTTP. MLX-LM (oQ4e): 1,325 input tok/s, 33.54 reply tok/s, 23,841.6 ms on later turns. oMLX text · 24 GB (oQ4e): 1,359 input tok/s, 24.75 reply tok/s, 6,923.9 ms on later turns. oMLX text · 48 GB (oQ4e): 1,375 input tok/s, 24.76 reply tok/s, 2,258.9 ms on later turns. oMLX auto (VLM) (oQ4e): 1,375 input tok/s, 24.77 reply tok/s, 2,247.1 ms on later turns. oMLX + Assistant (oQ4e): 1,376 input tok/s, 27.80 reply tok/s, 2,201.5 ms on later turns. oMLX + DFlash (oQ4e): 1,378 input tok/s, 25.80 reply tok/s, 2,221.6 ms on later turns. oMLX + DFlash-2 (oQ4e): 1,376 input tok/s, 24.50 reply tok/s, 2,263.5 ms on later turns. TensorFold (oQ4e): 1,358 input tok/s, 22.65 reply tok/s, 293.4 ms on later turns. TensorFold + DFlash (oQ4e): 1,346 input tok/s, 15.48 reply tok/s, 353.3 ms on later turns. mlxcel (oQ4e): 354 input tok/s, 24.06 reply tok/s, 617.7 ms on later turns. Basalt (oQ4e): 1,317 input tok/s, 23.49 reply tok/s, 442.3 ms on later turns. MLX-VLM (oQ4e): 1,373 input tok/s, 29.61 reply tok/s, 731.6 ms on later turns. MLX-VLM + Assistant (oQ4e): 1,315 input tok/s, 25.60 reply tok/s, 705.7 ms on later turns. MLX-VLM + MTP block (oQ4e): 1,315 input tok/s, 26.20 reply tok/s, 703.7 ms on later turns. Muse Standard (oQ4e): 2,814 input tok/s, 85.85 reply tok/s, 97.2 ms on later turns. Muse Turbo (oQ4e): 2,852 input tok/s, 92.19 reply tok/s, 92.2 ms on later turns.</desc>
+<rect width="1000" height="811" rx="18" fill="#0c1a2c"/>
+<g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#f5f9ff">
+<text x="36" y="47" font-size="32" font-weight="700" fill="#ffffff" text-anchor="start">Same target weights</text>
+<text x="962" y="45" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">Gemma 4 31B   ·   Heretic ARA oQ4e   ·   32K   ·   M5 Ultra</text>
+<text x="36" y="98" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Server and settings</text>
+<text x="320" y="98" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Input (tok/s)  ↑</text>
+<text x="560" y="98" font-size="20" font-weight="700" fill="#ffffff" text-anchor="start">Reply (tok/s)  ↑</text>
+<text x="962" y="98" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="end">Follow-up  ↓</text>
+<path d="M36 114H964" stroke="#324961"/>
+<text x="36" y="149" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">MLX-LM</text>
+<rect x="320" y="133" width="61.32" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="149" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,325</text>
+<rect x="560" y="133" width="48.03" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="149" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">33.54</text>
+<text x="962" y="149" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">23.84 s</text>
+<text x="36" y="186" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX text · 24 GB</text>
+<rect x="320" y="170" width="62.89" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="186" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,359</text>
+<rect x="560" y="170" width="35.43" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="186" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">24.75</text>
+<text x="962" y="186" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">6.92 s</text>
+<text x="36" y="223" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX text · 48 GB</text>
+<rect x="320" y="207" width="63.65" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="223" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,375</text>
+<rect x="560" y="207" width="35.44" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="223" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">24.76</text>
+<text x="962" y="223" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">2.26 s</text>
+<text x="36" y="260" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX auto (VLM)</text>
+<rect x="320" y="244" width="63.63" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="260" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,375</text>
+<rect x="560" y="244" width="35.46" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="260" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">24.77</text>
+<text x="962" y="260" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">2.25 s</text>
+<text x="36" y="297" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX + Assistant</text>
+<rect x="320" y="281" width="63.68" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="297" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,376</text>
+<rect x="560" y="281" width="39.80" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="297" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">27.80</text>
+<text x="962" y="297" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">2.20 s</text>
+<text x="36" y="334" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX + DFlash</text>
+<rect x="320" y="318" width="63.76" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="334" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,378</text>
+<rect x="560" y="318" width="36.95" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="334" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">25.80</text>
+<text x="962" y="334" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">2.22 s</text>
+<text x="36" y="371" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">oMLX + DFlash-2</text>
+<rect x="320" y="355" width="63.69" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="371" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,376</text>
+<rect x="560" y="355" width="35.08" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="371" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">24.50</text>
+<text x="962" y="371" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">2.26 s</text>
+<text x="36" y="408" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">TensorFold</text>
+<rect x="320" y="392" width="62.84" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="408" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,358</text>
+<rect x="560" y="392" width="32.43" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="408" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">22.65</text>
+<text x="962" y="408" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">293.4 ms</text>
+<text x="36" y="445" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">TensorFold + DFlash</text>
+<rect x="320" y="429" width="62.32" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="445" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,346</text>
+<rect x="560" y="429" width="22.16" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="445" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">15.48</text>
+<text x="962" y="445" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">353.3 ms</text>
+<text x="36" y="482" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">mlxcel</text>
+<rect x="320" y="466" width="16.38" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="482" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">354</text>
+<rect x="560" y="466" width="34.45" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="482" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">24.06</text>
+<text x="962" y="482" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">617.7 ms</text>
+<text x="36" y="519" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">Basalt</text>
+<rect x="320" y="503" width="60.97" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="519" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,317</text>
+<rect x="560" y="503" width="33.63" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="519" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">23.49</text>
+<text x="962" y="519" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">442.3 ms</text>
+<text x="36" y="556" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">MLX-VLM</text>
+<rect x="320" y="540" width="63.54" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="556" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,373</text>
+<rect x="560" y="540" width="42.40" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="556" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">29.61</text>
+<text x="962" y="556" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">731.6 ms</text>
+<text x="36" y="593" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">MLX-VLM + Assistant</text>
+<rect x="320" y="577" width="60.89" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="593" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,315</text>
+<rect x="560" y="577" width="36.65" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="593" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">25.60</text>
+<text x="962" y="593" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">705.7 ms</text>
+<text x="36" y="630" font-size="21" font-weight="600" fill="#a3b6cd" text-anchor="start">MLX-VLM + MTP block</text>
+<rect x="320" y="614" width="60.85" height="17" rx="4" fill="#a3b6cd"/>
+<text x="532" y="630" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">1,315</text>
+<rect x="560" y="614" width="37.51" height="17" rx="4" fill="#a3b6cd"/>
+<text x="772" y="630" font-size="22" font-weight="700" fill="#a3b6cd" text-anchor="end">26.20</text>
+<text x="962" y="630" font-size="22" font-weight="600" fill="#a3b6cd" text-anchor="end">703.7 ms</text>
+<text x="36" y="667" font-size="21" font-weight="600" fill="#73b8ff" text-anchor="start">Muse Standard</text>
+<rect x="320" y="651" width="130.24" height="17" rx="4" fill="#73b8ff"/>
+<text x="532" y="667" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">2,814</text>
+<rect x="560" y="651" width="122.93" height="17" rx="4" fill="#73b8ff"/>
+<text x="772" y="667" font-size="22" font-weight="700" fill="#73b8ff" text-anchor="end">85.85</text>
+<text x="962" y="667" font-size="22" font-weight="600" fill="#73b8ff" text-anchor="end">97.2 ms</text>
+<text x="36" y="704" font-size="21" font-weight="600" fill="#50e3bb" text-anchor="start">Muse Turbo</text>
+<rect x="320" y="688" width="132.00" height="17" rx="4" fill="#50e3bb"/>
+<text x="532" y="704" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">2,852</text>
+<rect x="560" y="688" width="132.00" height="17" rx="4" fill="#50e3bb"/>
+<text x="772" y="704" font-size="22" font-weight="700" fill="#50e3bb" text-anchor="end">92.19</text>
+<text x="962" y="704" font-size="22" font-weight="600" fill="#50e3bb" text-anchor="end">92.2 ms</text>
+<path d="M36 724H964" stroke="#324961"/>
+<text x="36" y="756" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Same target files and opening messages. Each server continues with its own replies.</text>
+<text x="36" y="786" font-size="19" font-weight="400" fill="#b6c8dc" text-anchor="start">Input runs to the first visible text. Later turns show the median wait for text across 48 follow-ups.</text>
+</g>
+</svg>

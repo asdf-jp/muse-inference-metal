@@ -1,6 +1,6 @@
 # Gemma 4 31B IT on the M5 Ultra
 
-[日本語](gemma4-ja.md) · [HTTP API](gemma4-api.md) · [Checks](gemma4-checks.md) · [Results](gemma4-results.md) · [Source map](gemma4-runtime.md) · [Glimmer](../README.md#build)
+[日本語](gemma4-ja.md) · [HTTP API](gemma4-api.md) · [Checks](gemma4-checks.md) · [Server comparison](gemma4-servers.md) · [Measurements](gemma4-results.md) · [Source map](gemma4-runtime.md) · [Glimmer](../README.md#build)
 
 This fork runs the text model with MLX and Metal. Use `gemma4.py` for both local chat and the muse-inference rc7 server. The upstream wheel supplies the HTTP application. Gemma support, conversion, scheduling and kernels live in this tree.
 
