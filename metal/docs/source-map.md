@@ -1,9 +1,9 @@
 # Reading the source tree
 
-This fork’s `main` branch descends from upstream `main` at `2593f4f4ffe11e0786decd688aa620b3f4abf5c8`. The pinned Mac wheel is from the [rc7 release](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc7), three upstream commits earlier. See [rc7 compatibility results](rc7.md). Inspect the relationship from the root of a full clone.
+This fork’s `main` branch descends from upstream `main` at `2593f4f4ffe11e0786decd688aa620b3f4abf5c8`. The pinned Mac wheel is from the [rc7 release](https://github.com/meta-models/muse-inference/releases/tag/v0.1.0rc7), three upstream commits earlier. See [rc7 compatibility results](rc7.md). The fork uses `metal-v0.1.0` for its own source release. To compare with upstream from a full clone, use the rc7 commit ID below because the upstream tag is absent from this fork.
 
 ```sh
-git diff --exit-code v0.1.0rc7 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 -- python/src/muse_inference models.yaml packaging/native third-party/executorch
+git diff --exit-code 0cad95b10701044ebd21a02d49736fc519d7fbbc 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 -- python/src/muse_inference models.yaml packaging/native third-party/executorch
 git merge-base --is-ancestor 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 HEAD
 git diff 2593f4f4ffe11e0786decd688aa620b3f4abf5c8 HEAD -- python/src/muse_inference
 ```

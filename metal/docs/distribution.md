@@ -16,11 +16,11 @@ Third-party excerpts and patches retain the applicable upstream copyright notice
 
 The Git repository preserves upstream history, including upstream tokenizer assets, examples, media, wheel tooling and CI definitions. The table below describes the **separate Metal source archive**. A full clone or an automatically generated archive of the entire repository has a different scope. The model checkpoint is separate in either case.
 
-To prepare a local archive from the `main` branch, use the **repository root**, a clean checkout, and a new output name. Only tracked files at the specified revision are included. Review the file list and included notices after any dependency or source change.
+To prepare a local archive of muse-inference-metal v0.1.0 from the [release tag](../../README.md#get-started), use the **repository root**, a clean checkout, and a new output name. Only tracked files at the specified revision are included. Review the file list and included notices after any dependency or source change.
 
 ```sh
 git archive --format=tar.gz --prefix=muse-inference-metal/ \
-  -o muse-inference-metal-source.tar.gz HEAD -- \
+  -o muse-inference-metal-source.tar.gz refs/tags/metal-v0.1.0 -- \
   LICENSE NOTICE.md README.md default_config.toml models.yaml \
   packaging/native/CMakeLists.txt python/src/muse_inference \
   tests/conftest.py tests/test_glimmer_serving_profiles.py metal

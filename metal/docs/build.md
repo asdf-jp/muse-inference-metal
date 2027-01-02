@@ -33,7 +33,7 @@ Allow 30 GiB for Python, both builds and the model, plus space for caches and lo
 
 ## Fresh environment
 
-Run these commands from the root of the `main` branch or source archive. Use a path without spaces. The build reads the Python and CMake sources in the parent directory. No submodule checkout is needed.
+Run these commands from the root of the [tagged checkout](../../README.md#get-started) or source archive. Use a path without spaces. The build reads the Python and CMake sources in the parent directory. No submodule checkout is needed.
 
 ```sh
 cd metal

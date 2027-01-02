@@ -22,7 +22,7 @@
 
 検証環境は Apple M5 Ultra（GPU 80コア、256 GiB）、macOS 27.0、Xcode 27.3、arm64 版 Python 3.12.14 です。高速カーネルは80コア版 M5 Ultra の Apple10 と NAX を確認して起動します。Xcode の初回セットアップを済ませ、設定の Components から Metal Toolchain を導入してください。標準モデル一式、Python 環境とビルド用に約25 GiB、ほかにダウンロード時の作業領域を確保します。
 
-リポジトリまたは[ソースアーカイブ](distribution.md#source-package)のルートから実行します。Glimmer 用の環境とは分けます。
+[取得したソース](ja.md#ソースの取得)または[ソースアーカイブ](distribution.md#source-package)のルートから実行します。Glimmer 用の環境とは分けます。
 
 ```sh
 cd metal

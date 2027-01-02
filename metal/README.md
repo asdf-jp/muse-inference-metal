@@ -2,6 +2,8 @@
 
 [Overview](../README.md) · [日本語](docs/ja.md) · [Glimmer builds](docs/build.md) · [Gemma setup](docs/gemma4.md) · [Server design](docs/source-map.md)
 
+For muse-inference-metal v0.1.0, [check out `metal-v0.1.0`](../README.md#get-started) and run the client and Gemma quick start commands from `metal/`.
+
 Choose a launcher and keep its Python environment separate. Both serve `/health`, `/v1/models` and `/v1/chat/completions` through the same pinned muse-inference rc7 HTTP implementation. Stop the active server before switching models.
 
 | | Glimmer 1.5 30B | Gemma 4 31B IT |
@@ -51,7 +53,7 @@ The remaining instructions use Glimmer's `.venv` and its own `requirements.lock`
 
 ## Build
 
-Start at the root of the `main` branch or the unpacked source archive. Use a path without spaces. Keep the parent directory intact.
+Start at the root of the checkout or the unpacked source archive. Use a path without spaces. Keep the parent directory intact.
 
 You need a native arm64 shell, full Xcode with the Metal Toolchain, Python 3.12, Git and curl. Allow at least 30 GiB for both builds and the model. [Tested versions and setup](docs/build.md#what-you-need)
 

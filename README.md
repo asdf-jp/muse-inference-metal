@@ -1,4 +1,4 @@
-# muse-inference-metal
+# muse-inference-metal v0.1.0
 
 Run **Muse Glimmer 1.5 30B** or **Gemma 4 31B IT** locally on an Apple M5 Ultra. This fork of [Meta’s muse-inference](https://github.com/meta-models/muse-inference) adds Metal optimizations for Glimmer and a text runtime for Gemma. Both use the muse-inference rc7 HTTP server and support streaming chat on loopback.
 
@@ -53,7 +53,14 @@ Neither Gemma profile guarantees identical output to another implementation. In 
 
 ## Get started
 
-Use the `main` branch or the source archive. Tested with text on an 80-core M5 Ultra with 256 GiB, macOS 27.0, Xcode 27.3 and Python 3.12.
+The Git tag [`metal-v0.1.0`](https://github.com/asdf-jp/muse-inference-metal/tree/metal-v0.1.0) identifies this fork’s first versioned source release. Both launchers use Meta’s `muse-inference` Python package at `0.1.0rc7`.
+
+```sh
+git clone --branch metal-v0.1.0 --single-branch https://github.com/asdf-jp/muse-inference-metal.git
+cd muse-inference-metal
+```
+
+Tested with text on an 80-core M5 Ultra with 256 GiB, macOS 27.0, Xcode 27.3 and Python 3.12.
 
 - **Glimmer** — [Build with `glimmer.py`](metal/docs/build.md), then [download the official INT4 weights and send a request](metal/README.md#run-a-local-server).
 - **Gemma** — [Build with `gemma4.py`](metal/docs/gemma4.md#install), [prepare the model and Assistant](metal/docs/gemma4.md#acquire-and-prepare), then [chat](metal/docs/gemma4.md#chat) or [start the server](metal/docs/gemma4.md#serve).

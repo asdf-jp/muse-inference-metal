@@ -1,4 +1,4 @@
-# muse-inference-metal
+# muse-inference-metal v0.1.0
 
 Meta の [muse-inference](https://github.com/meta-models/muse-inference) をベースに、Apple M5 Ultra で **Muse Glimmer 1.5 30B** と **Gemma 4 31B IT** を使えるようにしたフォークです。同じソースツリーで、モデルごとに Python 環境を分けてビルドします。
 
@@ -8,6 +8,19 @@ Meta の [muse-inference](https://github.com/meta-models/muse-inference) をベ�
 | Gemma | [導入・補正・対話](gemma4-ja.md) | `gemma4.py` の `--profile standard`（既定）または `turbo` | 18762 | [日本語対話](#gemma-の性能と使い方) |
 
 どちらも muse-inference rc7 の HTTP サーバーで `/health`、`/v1/models`、`/v1/chat/completions` を提供します。切り替えるときは先に起動中のサーバーを終了してください。Gemma はテキスト専用で、GPU は一度に1要求を処理します。対応パラメータと制約は [Gemma の使い方](gemma4-ja.md) を参照してください。
+
+## ソースの取得
+
+このフォークの v0.1.0 は Git タグ `metal-v0.1.0` で取得できます。両モデルで使う Meta 公式の Python パッケージ `muse-inference` のバージョンは `0.1.0rc7` です。
+
+```sh
+git clone --branch metal-v0.1.0 --single-branch https://github.com/asdf-jp/muse-inference-metal.git
+cd muse-inference-metal
+```
+
+[Glimmer のビルド](#ビルド)または [Gemma の準備とビルド](gemma4-ja.md#準備とビルド)に進んでください。
+
+## 共通クライアント
 
 どちらか一方のサーバーを起動したら、[共通のクライアント例](../examples/text_chat.py)を使えます。`metal/` で起動中のポートを指定します。`/v1/models` から名前を取得し、`muse_inference.Client.chat` に渡します。
 
@@ -66,7 +79,7 @@ python examples/text_chat.py --port 18762 "空が青い理由を二文で教え�
 
 検証環境は M5 Ultra（GPU 80コア、256 GiB）、macOS 27.0、Xcode 27.3、arm64 版 Python 3.12 です。フル版の Xcode で初回設定を済ませ、設定の「Components」から Metal Toolchain を導入してください。Git、curl、両版とモデル用に30 GiB以上の空きが必要です。
 
-`main` ブランチまたはソースアーカイブを空白のないパスに展開し、ルートで次のコマンドを実行します。
+取得したソースを空白のないパスに置き、ルートで次のコマンドを実行します。
 
 ```sh
 cd metal

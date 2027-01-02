@@ -16,7 +16,7 @@ Both profiles sample the original target over all 262,144 vocabulary entries bef
 
 ## Install
 
-Use a native arm64 terminal on macOS 27 with full Xcode and its [Metal Toolchain](build.md#what-you-need). The kernels require an **80-core Apple M5 Ultra** with Apple10 and NAX support. Tested with 256 GiB, macOS 27.0, Xcode 27.3 and CPython 3.12.14. Plan for roughly 25 GiB of free disk for the standard model, Assistant, drafts, environment and build, plus temporary download space. Use a separate environment from Glimmer. Run from the repository root or the [Metal source archive](distribution.md#source-package).
+Use a native arm64 terminal on macOS 27 with full Xcode and its [Metal Toolchain](build.md#what-you-need). The kernels require an **80-core Apple M5 Ultra** with Apple10 and NAX support. Tested with 256 GiB, macOS 27.0, Xcode 27.3 and CPython 3.12.14. Plan for roughly 25 GiB of free disk for the standard model, Assistant, drafts, environment and build, plus temporary download space. Use a separate environment from Glimmer. Run from the root of the [tagged checkout](../../README.md#get-started) or the [Metal source archive](distribution.md#source-package).
 
 ```sh
 cd metal
